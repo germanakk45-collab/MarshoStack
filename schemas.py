@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, model_validator
 
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1400)]
@@ -131,13 +131,13 @@ class LessonDraft(StrictModel):
     theory: Text | None = None
     context: Text | None = None
     question: QuestionDraft
-    ready_for_practice: bool
+    ready_for_practice: StrictBool
 
 
 class TopicPlan(StrictModel):
     title: Short
     summary: Short
-    requires: list[int] = Field(max_length=4)
+    requires: list[StrictInt] = Field(max_length=4)
 
 
 class Plan(StrictModel):

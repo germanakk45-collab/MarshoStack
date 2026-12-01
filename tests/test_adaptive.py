@@ -161,6 +161,8 @@ class AdaptiveLearning(unittest.TestCase):
         self.tutor.results.extend([
             ProviderError("Временно нет доступа."), OPEN_PROBE,
             {"kind": "plan", "text": "Недопустимый маршрут", "topics": [TOPICS[2]]},
+            {"kind": "plan", "text": "Недопустимый тип",
+             "topics": [TOPICS[0], TOPICS[1] | {"requires": [True]}]},
             {"kind": "plan", "text": "Начнём с HTTP.", "topics": TOPICS},
         ])
         goal = "Хочу изучить английский язык. Мой уровень A2"
@@ -169,6 +171,8 @@ class AdaptiveLearning(unittest.TestCase):
         with TestClient(create_app(self.db_path, self.tutor), base_url="http://localhost") as restarted:
             self.assertEqual(restarted.get(self.url).json(), self.state)
         self.action("next")
+        self.action("unknown", expect=503)
+        self.assertEqual(self.client.get(self.url).json(), self.state)
         self.action("unknown", expect=503)
         self.assertEqual(self.client.get(self.url).json(), self.state)
         self.action("unknown")
@@ -267,6 +271,23 @@ class AdaptiveLearning(unittest.TestCase):
         self.assertEqual(self.state["feedback"]["text"], CHOICE_CHECK["question"]["reference"])
         self.action("next")
         self.assertEqual(self.state["card"]["kind"], "practice")
+
+    def test_practice_context_is_preserved_in_grading_and_review(self):
+        self.route(TOPICS[:1])
+        self.tutor.results.extend([GUIDED, CORRECT, PRACTICE, CORRECT, CORRECT])
+        self.action("next")
+        self.action("answer", answer="Сервер.")
+        self.action("next")
+        self.action("answer", answer="Отправить GET /books и прочитать JSON.")
+        self.assertEqual(self.tutor.calls[-1][2].get("исходные данные"), PRACTICE["context"])
+        self.assertEqual(self.state["topics"][0]["status"], "mastered")
+        with patch("services.learning.review.available", return_value=True):
+            self.action("review_start", topic_id="t1")
+        review_card = self.state["review"]["card"]
+        self.assertEqual(review_card["context"], PRACTICE["context"])
+        self.assertNotIn(PRACTICE["question"]["reference"], str(review_card))
+        self.action("review_answer", item_id=review_card["id"], answer="Клиент запрашивает /books.")
+        self.assertEqual(self.tutor.calls[-1][2].get("исходные данные"), PRACTICE["context"])
 
     def test_discovery_progress_survives_mode_changes(self):
         self.route(TOPICS[:2])

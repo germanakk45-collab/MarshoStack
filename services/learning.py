@@ -395,7 +395,8 @@ class Learning:
             raise LearningError("Это задание уже изменилось. Обновите урок.", 409)
         return s["card"]
 
-    async def evaluate(self, s: dict, q: dict, a: Action) -> tuple[Assessment, str]:
+    async def evaluate(self, s: dict, card: dict, a: Action) -> tuple[Assessment, str]:
+        q = card["question"]
         if q["kind"] == "choice":
             option = next((o for o in q["options"] if o["id"] == a.option_id), None)
             if not option:
@@ -411,7 +412,8 @@ class Learning:
             "решения, даже если они сформулированы иначе. Не оценивай незапрошенные детали. При существенной ошибке "
             "верни incorrect, если ответ неоднозначен — uncertain. Кратко назови первое место расхождения или "
             "попроси уточнить, не выдавая готовое решение. При correct объясни, что в рассуждении сработало.",
-            Assessment, {"цель": s["goal"], "вопрос": q["prompt"], "закрытый эталон": q["reference"],
+            Assessment, {"цель": s["goal"], "вопрос": q["prompt"], "исходные данные": card.get("context"),
+                         "закрытый эталон": q["reference"],
                          "ответ ученика": a.answer},
         )
         return grade, a.answer
@@ -422,7 +424,7 @@ class Learning:
         if unsure:
             grade, text = Assessment(outcome="uncertain", feedback="Ответ пока не известен."), "Не знаю"
         else:
-            grade, text = await self.evaluate(s, card["question"], a)
+            grade, text = await self.evaluate(s, card, a)
         if card["kind"] == "diagnostic":
             observation = {"question": card["question"]["prompt"], "answer": text, "outcome": grade.outcome}
             if s.get("engine_version") == 2:
@@ -459,7 +461,8 @@ class Learning:
                              "theory": card["theory"] if card["mode"] == "discovery" else None}
             s["card"] = None
             if card["kind"] == "study":
-                topic["material"] = {"theory": card["theory"], "question": card["question"]}
+                topic["material"] = {"theory": card["theory"], "question": card["question"],
+                                     "context": card.get("context")}
                 self.advance_topic(s, topic)
         elif grade.outcome == "uncertain":
             card["last_attempt"] = text
@@ -515,7 +518,8 @@ class Learning:
             if practice and (card.get("coached") or card["hints"]):
                 s["feedback"]["title"] = "Теперь самостоятельно"
             elif practice:
-                topic["material"] = {"theory": "\n\n".join(learning["material"]), "question": card["question"]}
+                topic["material"] = {"theory": "\n\n".join(learning["material"]), "question": card["question"],
+                                     "context": card.get("context")}
                 self.advance_topic(s, topic)
             elif card["ready_for_practice"]:
                 learning["stage"] = "practice"
@@ -608,7 +612,7 @@ class Learning:
             if not topic.get("review") or not review.available(topic["review"]):
                 raise LearningError("Срок повторения ещё не подошёл.")
             s["review_card"] = new_card(Question.model_validate(topic["material"]["question"]),
-                                        "review", topic_id=topic["id"])
+                                        "review", topic_id=topic["id"], context=topic["material"].get("context"))
             s["review_feedback"] = None
             return
         if not card or card["id"] != a.item_id:
@@ -624,7 +628,7 @@ class Learning:
             s["review_card"] = None
             s["review_feedback"] = {"title": "Разбор повторения", "text": topic["material"]["theory"], "tone": "neutral"}
             return
-        grade, _ = await self.evaluate(s, card["question"], a)
+        grade, _ = await self.evaluate(s, card, a)
         correct = grade.outcome == "correct"
         s["review_feedback"] = {"title": "Верно" if correct else "Разбор ответа",
                                 "text": grade.feedback, "tone": "success" if correct else "neutral"}

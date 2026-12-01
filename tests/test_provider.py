@@ -13,6 +13,24 @@ from services.llm import ProviderError, Tutor
 
 
 class ProviderContract(unittest.IsolatedAsyncioTestCase):
+    async def test_upgrade_does_not_send_an_implicit_openai_key_to_openrouter(self):
+        requests = []
+
+        def responder(request):
+            requests.append(request)
+            return httpx.Response(200, json={
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"text":"Есть связь."}'}}],
+            })
+
+        with patch("services.llm.load_dotenv"), patch.dict(os.environ, {
+            "MARSHO_LLM_MODEL": "gpt-test", "MARSHO_LLM_KEY": "test-not-a-secret",
+        }, clear=True):
+            tutor = Tutor()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(responder))
+        with patch("services.llm.httpx.AsyncClient", return_value=client):
+            await tutor.generate("practice", "Дай подсказку.", Hint, {})
+        self.assertEqual(str(requests[0].url), "https://api.openai.com/v1/chat/completions")
+
     async def test_openrouter_requires_schema_and_handles_bad_results(self):
         requests = []
         valid = {"choices": [{"finish_reason": "stop", "message": {"content": '{"text":"Есть связь."}'}}]}
@@ -55,6 +73,7 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
             [topics[0], topics[1] | {"title": topics[0]["title"].upper()}],
             [topics[0] | {"requires": [2]}, topics[1]],
             [topics[0], topics[1] | {"requires": [1, 1]}],
+            [topics[0], topics[1] | {"requires": [True]}],
         ]
         for items in bad_plans:
             with self.subTest(items=items), self.assertRaises(ValidationError):
@@ -63,6 +82,14 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
             parse({"kind": "clarify", "text": "Что хотите уметь?", "question": {
                 "kind": "open", "prompt": "Зачем?", "reference": "Оцени рассуждение.",
             }})
+
+    def test_teaching_requires_a_json_boolean_for_progress(self):
+        with self.assertRaises(ValidationError):
+            schemas.LessonDraft.model_validate({
+                "theory": "Проверим на примере.",
+                "question": {"kind": "open", "prompt": "Зачем?", "reference": "Оцени рассуждение."},
+                "ready_for_practice": "true",
+            })
 
     def test_adaptive_question_shape(self):
         self.assertTrue(hasattr(schemas, "QuestionDraft"), "Adaptive question output schema is missing")

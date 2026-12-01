@@ -21,6 +21,7 @@ class ProviderError(RuntimeError):
 
 
 DEFAULT_URL = "https://openrouter.ai/api/v1"
+LEGACY_URL = "https://api.openai.com/v1"
 
 
 def valid_endpoint(value: str) -> bool:
@@ -40,8 +41,9 @@ class Tutor:
     def __init__(self) -> None:
         load_dotenv(ROOT / ".env")
         self.model = os.getenv("MARSHO_LLM_MODEL", "").strip()
-        self.url = os.getenv("MARSHO_LLM_URL", DEFAULT_URL).strip().rstrip("/")
         self.key = os.getenv("MARSHO_LLM_KEY", "").strip()
+        # A previous installation could omit its URL. Keep that key on its original provider.
+        self.url = os.getenv("MARSHO_LLM_URL", LEGACY_URL if self.key else DEFAULT_URL).strip().rstrip("/")
         self.timeout = float(os.getenv("MARSHO_LLM_TIMEOUT", "120"))
         self.prompts = {name: (ROOT / "prompts" / f"{name}.md").read_text(encoding="utf-8")
                          for name in ("probe", "teacher", "practice", "battle")}

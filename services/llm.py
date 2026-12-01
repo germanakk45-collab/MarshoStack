@@ -20,7 +20,7 @@ class ProviderError(RuntimeError):
     pass
 
 
-DEFAULT_URL = "https://api.openai.com/v1"
+DEFAULT_URL = "https://openrouter.ai/api/v1"
 
 
 def valid_endpoint(value: str) -> bool:
@@ -85,12 +85,14 @@ class Tutor:
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ],
             "temperature": 0.25,
-            "max_tokens": 1300,
+            "max_tokens": 4096,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": schema.__name__, "schema": expected},
             },
         }
+        if urlsplit(self.url).hostname == "openrouter.ai":
+            data["provider"] = {"require_parameters": True}
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(self.timeout, connect=8), follow_redirects=False, trust_env=False
@@ -102,7 +104,7 @@ class Tutor:
                 )
                 response.raise_for_status()
             candidate = response.json()["choices"][0]
-            if candidate.get("finish_reason") not in {"stop", None}:
+            if not isinstance(candidate, dict) or candidate.get("finish_reason") not in {"stop", None}:
                 raise ValueError("Incomplete response")
             return schema.model_validate_json(candidate["message"]["content"])
         except httpx.TimeoutException as exc:

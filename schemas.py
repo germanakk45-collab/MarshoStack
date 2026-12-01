@@ -112,6 +112,28 @@ class ChatReply(StrictModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3600)]
 
 
+class QuestionDraft(StrictModel):
+    kind: Literal["choice", "open"]
+    prompt: Text
+    reference: Text
+    options: list[Short] = Field(default_factory=list, max_length=3)
+
+    @model_validator(mode="after")
+    def consistent_options(self):
+        if self.kind == "choice" and len({option.casefold() for option in self.options}) != 3:
+            raise ValueError("A choice draft needs three distinct options, correct first")
+        if self.kind == "open" and self.options:
+            raise ValueError("An open draft cannot contain options")
+        return self
+
+
+class LessonDraft(StrictModel):
+    theory: Text | None = None
+    context: Text | None = None
+    question: QuestionDraft
+    ready_for_practice: bool
+
+
 class TopicPlan(StrictModel):
     title: Short
     summary: Short
@@ -120,7 +142,7 @@ class TopicPlan(StrictModel):
 
 class Plan(StrictModel):
     assessment: Short
-    topics: list[TopicPlan] = Field(min_length=2, max_length=4)
+    topics: list[TopicPlan] = Field(min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def valid_dependencies(self):
@@ -133,6 +155,23 @@ class Plan(StrictModel):
                 not 1 <= number < index for number in topic.requires
             ):
                 raise ValueError("Prerequisites must be distinct earlier topic numbers")
+        return self
+
+
+class ProbeTurn(StrictModel):
+    kind: Literal["clarify", "probe", "plan"]
+    text: Text
+    question: QuestionDraft | None = None
+    topics: list[TopicPlan] | None = Field(default=None, min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def consistent_turn(self):
+        if (self.kind == "probe") != (self.question is not None):
+            raise ValueError("Only a probe turn must contain a question")
+        if (self.kind == "plan") != (self.topics is not None):
+            raise ValueError("Only a plan turn must contain topics")
+        if self.topics is not None:
+            Plan(assessment="Диагностика", topics=self.topics)
         return self
 
 

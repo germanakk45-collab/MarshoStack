@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="MarshoStack — учебная студия с личным маршрутом, практикой и дискуссиями.">
+  <meta name="theme-color" content="#f7f7f2">
+  <title>MarshoStack — учебная студия</title>
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">К содержанию</a>
+  <div class="shell">
+    <aside class="rail" aria-label="Боковая панель">
+      <a class="brand" href="/" aria-label="MarshoStack — главная">
+        <img src="/static/mark.svg" alt="" width="40" height="40">
+        <span>MarshoStack<small>Учебная студия</small></span>
+      </a>
+      <nav class="navigation" aria-label="Разделы">
+        <p class="nav-caption">Пространство</p>
+        <button type="button" class="nav-link" data-view="home" aria-current="page"><span class="nav-icon">⌂</span> Главная</button>
+        <button type="button" class="nav-link" data-view="studio"><span class="nav-icon">▤</span> Learning Studio</button>
+        <button type="button" class="nav-link" data-view="map"><span class="nav-icon">◇</span> SkillMap</button>
+        <button type="button" class="nav-link" data-view="battle"><span class="nav-icon">⇄</span> Knowledge Battle</button>
+      </nav>
+      <div class="rail-footer">
+        <button class="nav-link theme" type="button" id="theme" aria-pressed="false"><span class="nav-icon">◑</span> <span id="theme-label">Тёмная тема</span></button>
+        <a href="/notice">На основе LearnHarness</a>
+        <a href="https://github.com/germanakk45-collab/MarshoStack/tree/feature/python-mvp" target="_blank" rel="noopener noreferrer">Исходный код · AGPL 3.0 ↗</a>
+      </div>
+    </aside>
+    <div class="body">
+      <header class="top">
+        <span class="trail" id="trail">Обзор</span>
+        <span class="connection" id="connection"><i></i> Проверяем подключение</span>
+      </header>
+      <main id="workspace" tabindex="-1">
+        <p id="status" role="status" aria-live="polite"></p>
+        <div id="screen"><p class="loading">Загружаем учебную студию…</p></div>
+        <noscript>Для работы учебной студии включите JavaScript.</noscript>
+      </main>
+      <footer class="mobile-footer"><a href="/notice">LearnHarness · AGPL 3.0</a><a href="https://github.com/germanakk45-collab/MarshoStack/tree/feature/python-mvp">Исходный код ↗</a></footer>
+    </div>
+  </div>
+</body>
+</html>

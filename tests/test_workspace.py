@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from main import create_app
-from schemas import Assessment, ChatReply, ChoiceDraft, DiscoveryDraft, GuidedDraft, Hint, ProbeTurn, RouteDraft
+from schemas import Assessment, ChatReply, Hint, LessonDraft, ProbeTurn
 from services.llm import ProviderError
 
 
@@ -35,16 +35,20 @@ class FixtureModel:
                 "topics": [{"title": "Базовый случай", "summary": "Условие остановки.", "requires": []},
                            {"title": "Рекурсивный шаг", "summary": "Уменьшение задачи.", "requires": [1]}],
             })
-        if schema in {ChoiceDraft, GuidedDraft}:
-            kwargs = {"theory": "### Идея\n\n```python\nreturn 1\n```"} if schema is GuidedDraft else {}
-            return schema(prompt="Что верно?", correct_answer="Один", distractor_one="Два",
-                          distractor_two="Три", explanation="Проверим на простом примере.", **kwargs)
-        if schema is RouteDraft:
-            return schema(assessment="Ещё немного практики.", first_title="Базовый случай", first_summary="Условие остановки.",
-                          second_title="Рекурсивный шаг", second_summary="Уменьшение задачи.", second_requires_first=True)
-        if schema is DiscoveryDraft:
-            return schema(context="У нас есть счётчик, который уменьшается.", prompt="Как остановить срабатывания?",
-                          reference="При достижении нуля", theory="В похожем примере проверим границу диапазона.")
+        if schema is LessonDraft:
+            if context["режим"] == "discovery":
+                return LessonDraft.model_validate({
+                    "context": "У нас есть счётчик, который уменьшается.",
+                    "question": {"kind": "open", "prompt": "Как остановить срабатывания?",
+                                 "reference": "При достижении нуля"},
+                    "theory": "В похожем примере проверим границу диапазона.", "ready_for_practice": True,
+                })
+            return LessonDraft.model_validate({
+                "theory": "### Идея\n\n```python\nreturn 1\n```",
+                "question": {"kind": "choice", "prompt": "Что верно?", "options": ["Один", "Два", "Три"],
+                             "reference": "Проверим на простом примере."},
+                "ready_for_practice": True,
+            })
         if schema is ChatReply:
             return schema(text="## Почему это работает\n\n- Разберём границу задачи.")
         if schema is Assessment:

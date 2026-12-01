@@ -20,7 +20,7 @@ const cardLabels = {
   diagnostic: "Диагностика", study: "Проверка понимания", practice: "Практика", review: "Повторение",
 };
 export const modeLabels = {guided: "Guided Learning", discovery: "Discovery"};
-export const topicLabels = {unseen: "Не начато", active: "В процессе", mastered: "Освоено"};
+export const topicLabels = {unseen: "Не изучено", active: "В процессе", mastered: "Освоено"};
 export const activeCard = chat => chat && !chat.battle?.open ? chat.review.card || chat.card : null;
 
 function message(event) {
@@ -130,7 +130,9 @@ function continueRow(chat, handlers) {
         () => handlers.act("choose_mode", {mode: "discovery"})),
     );
   } else if (chat.phase === "learning") {
-    const label = chat.feedback?.tone === "success" ? "Следующая тема" : "Продолжить обучение";
+    const label = chat.adaptive ?
+      (chat.next_step === "practice" ? "Открыть практику" : "Продолжить обучение") :
+      (chat.feedback?.tone === "success" ? "Следующая тема" : "Продолжить обучение");
     row.append(button(label, "primary", () => handlers.act("next"), "next"));
   } else if (chat.phase === "complete") {
     row.append(

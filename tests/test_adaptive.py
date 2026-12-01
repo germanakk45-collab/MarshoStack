@@ -20,6 +20,39 @@ TOPICS = [
     {"title": "Маршруты FastAPI", "summary": "Как связать URL и функцию.", "requires": [1]},
     {"title": "Валидация данных", "summary": "Как проверить форму запроса.", "requires": [2]},
 ]
+GUIDED = {
+    "theory": "Клиент отправляет запрос. Сервер возвращает ответ: например, JSON со списком книг.",
+    "question": {"kind": "open", "prompt": "Кто формирует ответ со списком книг и почему?",
+                 "reference": "Сервер формирует тело HTTP-ответа."},
+    "ready_for_practice": True,
+}
+CHOICE_CHECK = {
+    "theory": "Ответ содержит код состояния и данные. Например, код 200 сообщает об успехе.",
+    "question": {"kind": "choice", "prompt": "Что проверяет клиент, чтобы узнать об успехе?",
+                 "reference": "Проверка кода состояния сообщения.",
+                 "options": ["Код состояния", "Длину адреса", "Имя обработчика"]},
+    "ready_for_practice": True,
+}
+PRACTICE = {
+    "context": "Представьте экран каталога. У приложения есть адрес /books.",
+    "question": {"kind": "open", "prompt": "Опишите обмен сообщениями при загрузке списка.",
+                 "reference": "Клиент отправляет GET /books; сервер возвращает JSON."},
+    "ready_for_practice": False,
+}
+PRACTICE_AGAIN = PRACTICE | {
+    "context": "Есть экран магазина и адрес /products.",
+    "question": PRACTICE["question"] | {
+        "prompt": "Опишите обмен для экрана магазина.",
+        "reference": "GET /products от клиента; сервер отвечает списком товаров.",
+    },
+}
+DISCOVERY = GUIDED | {
+    "context": "Есть браузер и сервер. По адресу /books можно получить список книг.",
+    "question": GUIDED["question"] | {"prompt": "Кто определяет содержимое списка? Объясните."},
+}
+CORRECT = {"outcome": "correct", "feedback": "Подход применён верно."}
+INCORRECT = {"outcome": "incorrect", "feedback": "Не перепутайте роли отправителя и получателя."}
+UNCERTAIN = {"outcome": "uncertain", "feedback": "Уточните, что именно передаёт сервер."}
 
 
 class ScriptedTutor:
@@ -136,3 +169,101 @@ class AdaptiveLearning(unittest.TestCase):
         self.assertEqual(self.client.get(self.url).json(), self.state)
         self.action("unknown")
         self.assertEqual(self.state["phase"], "plan")
+
+    def route(self, topics=TOPICS):
+        self.tutor.results.extend([OPEN_PROBE, {"kind": "plan", "text": "Начнём с HTTP.", "topics": topics}])
+        self.start("Я знаю Python, функции и классы. Хочу изучить FastAPI")
+        self.action("next")
+        self.action("unknown")
+        self.assertEqual(self.state["phase"], "plan")
+
+    def test_check_then_independent_practice_controls_mastery(self):
+        self.route()
+        repair = GUIDED | {
+            "theory": "Клиент инициирует обмен. Сервер отвечает; в браузере виден результат ответа.",
+            "question": GUIDED["question"] | {"prompt": "Кто отвечает браузеру при загрузке страницы?"},
+        }
+        self.tutor.results.extend([GUIDED, INCORRECT, repair, CORRECT, PRACTICE,
+                                   UNCERTAIN, INCORRECT, CORRECT, PRACTICE_AGAIN, CORRECT])
+        self.action("next")
+        self.assertEqual(self.state["card"]["theory"], GUIDED["theory"])
+        self.action("answer", answer="Ответ формирует браузер.")
+        self.assertEqual(self.state["topics"][0]["status"], "active")
+        self.assertEqual(self.state["feedback"]["text"], INCORRECT["feedback"])
+        self.action("next")
+        self.assertIn("Ответ формирует браузер.", str(self.tutor.calls[-1][2]))
+        self.assertEqual(self.state["card"]["prompt"], repair["question"]["prompt"])
+        self.action("answer", answer="Сервер.")
+        self.assertEqual(self.state["topics"][0]["status"], "active")
+        self.assertEqual(self.state["topics"][1]["status"], "unseen")
+        self.assertEqual(self.client.get(self.url + "/notes.md").status_code, 404)
+        self.action("next")
+        self.assertEqual(self.state["card"]["kind"], "practice")
+        self.assertEqual(self.state["card"]["answer_kind"], "open")
+        self.assertIsNone(self.state["card"]["theory"])
+        self.assertNotIn(PRACTICE["question"]["reference"], str(self.state))
+        self.action("answer", answer="Они меняются данными.")
+        self.assertEqual(self.state["feedback"]["text"], UNCERTAIN["feedback"])
+        self.assertEqual(self.state["topics"][0]["status"], "active")
+        self.action("answer", answer="Сервер отправляет GET.")
+        self.assertEqual(self.state["topics"][0]["status"], "active")
+        self.action("answer", answer="Клиент отправляет запрос, сервер отдаёт список.")
+        self.assertEqual(self.state["topics"][0]["status"], "active")
+        self.action("next")
+        self.assertEqual(self.state["card"]["prompt"], PRACTICE_AGAIN["question"]["prompt"])
+        self.action("answer", answer="Клиент запрашивает /products, сервер возвращает товары.")
+        self.assertEqual(self.state["topics"][0]["status"], "mastered")
+        self.assertEqual(self.state["topics"][1]["status"], "active")
+        self.assertIn(repair["theory"], self.client.get(self.url + "/notes.md").text)
+
+    def test_open_question_and_choice_outputs(self):
+        self.route(TOPICS[:1])
+        self.tutor.results.extend([GUIDED | {"ready_for_practice": False}, CORRECT, CHOICE_CHECK, PRACTICE])
+        self.action("next")
+        self.assertEqual(self.state["card"]["answer_kind"], "open")
+        self.assertNotIn(GUIDED["question"]["reference"], str(self.state))
+        self.action("answer", answer="Сервер.")
+        self.action("next")
+        self.assertEqual(self.state["card"]["answer_kind"], "choice")
+        self.assertNotIn("'correct_id'", str(self.state))
+        self.assertNotIn(CHOICE_CHECK["question"]["reference"], str(self.state))
+        correct = next(option["id"] for option in self.state["card"]["options"] if option["text"] == "Код состояния")
+        self.action("answer", option_id=correct)
+        self.assertEqual(self.state["feedback"]["text"], CHOICE_CHECK["question"]["reference"])
+        self.action("next")
+        self.assertEqual(self.state["card"]["kind"], "practice")
+
+    def test_discovery_progress_survives_mode_changes(self):
+        self.route(TOPICS[:2])
+        self.tutor.results.extend([
+            DISCOVERY, {"text": "Подумайте, кто хранит данные."}, CORRECT, PRACTICE, CORRECT, DISCOVERY,
+            {"suitable": True, "prompt": "Должен ли клиент обрабатывать пустой список отдельно? Почему?"},
+            {"text": "Пустой список тоже может быть корректным результатом."},
+            {"text": "Мы различили формат успешного ответа и способ его показать."},
+        ])
+        self.action("set_mode", mode="discovery")
+        self.assertIsNone(self.state["card"]["theory"])
+        self.assertEqual(self.state["card"]["context"], DISCOVERY["context"])
+        self.action("hint")
+        hint = self.state["card"]["hints"][0]
+        self.action("show_theory")
+        self.assertEqual(self.state["mode"], "guided")
+        self.assertEqual(self.state["card"]["theory"], DISCOVERY["theory"])
+        self.assertEqual(self.state["card"]["hints"], [hint])
+        self.action("answer", answer="Сервер.")
+        self.action("set_mode", mode="discovery")
+        practice = self.state["card"]
+        self.assertEqual(practice["kind"], "practice")
+        self.action("set_mode", mode="guided")
+        self.assertEqual(self.state["card"], practice)
+        self.assertEqual(self.state["topics"][0]["status"], "active")
+        self.action("answer", answer="Клиент делает GET, сервер отдаёт список.")
+        self.assertEqual(self.state["topics"][0]["status"], "mastered")
+        self.action("set_mode", mode="discovery")
+        active = self.state["card"]
+        self.action("battle_start", topic_id="t1")
+        self.action("battle_reply", answer="Это просто список без элементов.")
+        self.action("battle_finish")
+        self.assertEqual(self.state["card"], active)
+        self.assertEqual(self.state["topics"][0]["status"], "mastered")
+        self.assertIn(hint, str(self.state["transcript"]))

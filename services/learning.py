@@ -56,11 +56,13 @@ def find_topic(state: dict, topic_id: str | None) -> dict:
 def public_lesson(lesson: Lesson) -> dict:
     s = lesson.state
     scheduled = [t for t in s["topics"] if t.get("review")]
+    current = next((t for t in s["topics"] if t["id"] == s["current"]), None)
     return {
         "id": lesson.id, "revision": lesson.revision, "busy": lesson.active_request is not None,
         "goal": s["goal"], "title": s.get("title", s["goal"]), "source": s["source"],
         "phase": s["phase"], "mode": s["mode"], "transcript": transcript.history(s),
         "adaptive": s.get("engine_version") == 2,
+        "next_step": current.get("learning", {}).get("stage") if current else None,
         "assessment": s["assessment"], "diagnostic_step": len(s["observations"]) + 1,
         "current": s["current"], "card": visible_card(s["card"]), "feedback": s["feedback"],
         "battle": s.get("battle"),
@@ -236,6 +238,14 @@ class Learning:
             s["pending_clarification"] = result.text
 
     async def exercise(self, s: dict, topic: dict, practice: bool = False) -> dict:
+        if s.get("engine_version") == 2 and not practice:
+            learning = topic.setdefault("learning", {"stage": "check", "material": [], "attempts": []})
+            stage = learning["stage"]
+            draft = await adaptive.lesson(self.tutor, s, topic, stage=stage, mode=s["mode"])
+            return new_card(adaptive.question(draft.question), "practice" if stage == "practice" else "study",
+                            topic_id=topic["id"], mode="discovery" if stage == "practice" else s["mode"],
+                            theory=draft.theory, context=draft.context,
+                            main_practice=stage == "practice", ready_for_practice=draft.ready_for_practice)
         background = None
         if s["source"] == "demo":
             step = Step.model_validate(demo.step(topic["title"], s["retry"] % 2 == 1, practice))
@@ -366,11 +376,17 @@ class Learning:
                 "teacher", "Ответь на вопрос ученика по его учебной цели. Не оценивай ответ и не меняй маршрут. "
                 "Если есть открытая карточка, не выдавай решение, объясняй на другом примере или задавай "
                 "наводящий вопрос. Разделяй пояснение и пример, если это улучшает ответ.",
-                ChatReply, {"цель": s["goal"], "активная карточка": card["question"]["prompt"] if card else None,
-                            "темы": [t["title"] for t in s["topics"]], "недавний диалог": recent,
-                            "вопрос ученика": a.answer},
+                ChatReply, (adaptive.background(s) if s.get("engine_version") == 2 else {}) | {
+                    "цель": s["goal"], "активная карточка": card["question"]["prompt"] if card else None,
+                    "материал карточки": card.get("context") if card else None,
+                    "видимое объяснение": card.get("theory") if card and card.get("mode") == "guided" else None,
+                    "темы": [t["title"] for t in s["topics"]], "недавний диалог": recent,
+                    "вопрос ученика": a.answer,
+                },
             )
             reply = result.text
+            if card and card.get("main_practice"):
+                card["coached"] = True
         s["_reply"] = reply
 
     @staticmethod
@@ -391,9 +407,12 @@ class Learning:
         if s["source"] == "demo":
             return Assessment.model_validate(demo.grade(a.answer, q["reference"])), a.answer
         grade = await self.tutor.generate(
-            "teacher", "Проверь открытый ответ по зафиксированному эталону. При существенной ошибке "
-            "верни incorrect, если ответ неоднозначен — uncertain. Подскажи, где сбой, без готового решения.",
-            Assessment, {"вопрос": q["prompt"], "закрытый эталон": q["reference"], "ответ ученика": a.answer},
+            "teacher", "Проверь открытый ответ по зафиксированному эталону. Принимай равноценные объяснения и "
+            "решения, даже если они сформулированы иначе. Не оценивай незапрошенные детали. При существенной ошибке "
+            "верни incorrect, если ответ неоднозначен — uncertain. Кратко назови первое место расхождения или "
+            "попроси уточнить, не выдавая готовое решение. При correct объясни, что в рассуждении сработало.",
+            Assessment, {"цель": s["goal"], "вопрос": q["prompt"], "закрытый эталон": q["reference"],
+                         "ответ ученика": a.answer},
         )
         return grade, a.answer
 
@@ -419,6 +438,9 @@ class Learning:
             return
 
         topic = find_topic(s, card["topic_id"])
+        if s.get("engine_version") == 2 and (card["kind"] == "study" or card.get("main_practice")):
+            await self.adaptive_answer(s, a, topic, card, grade, text)
+            return
         if unsure:
             if card["mode"] == "discovery" and len(card["hints"]) < 3:
                 await self.add_hint(s, a)
@@ -438,10 +460,7 @@ class Learning:
             s["card"] = None
             if card["kind"] == "study":
                 topic["material"] = {"theory": card["theory"], "question": card["question"]}
-                topic["review"] = review.schedule()
-                s["current"] = next((t["id"] for t in s["topics"] if not t["material"]), None)
-                s["phase"] = "learning" if s["current"] else "complete"
-                s["retry"] = 0
+                self.advance_topic(s, topic)
         elif grade.outcome == "uncertain":
             card["last_attempt"] = text
             s["feedback"] = {"tone": "neutral", "title": "Уточните ответ", "text": grade.feedback}
@@ -454,6 +473,65 @@ class Learning:
             s["feedback"] = {"tone": "neutral", "title": "Разберём этот шаг", "text": grade.feedback}
             s["card"] = None
             s["retry"] += 1
+
+    @staticmethod
+    def advance_topic(s: dict, topic: dict) -> None:
+        topic["review"] = review.schedule()
+        s["current"] = next((t["id"] for t in s["topics"] if not t["material"]), None)
+        s["phase"] = "learning" if s["current"] else "complete"
+        s["retry"] = 0
+
+    async def adaptive_answer(self, s: dict, a: Action, topic: dict, card: dict,
+                              grade: Assessment, text: str) -> None:
+        practice = card.get("main_practice", False)
+        learning = topic["learning"]
+        learning["attempts"] = (learning["attempts"] + [{
+            "этап": learning["stage"], "вопрос": card["question"]["prompt"], "ответ": text,
+            "результат": grade.outcome, "пояснение": grade.feedback,
+        }])[-8:]
+        if card.get("theory") and (card["mode"] == "guided" or grade.outcome == "correct"):
+            material = learning["material"]
+            if card["theory"] not in material:
+                learning["material"] = (material + [card["theory"]])[-8:]
+
+        if a.kind == "unknown":
+            if card["mode"] == "discovery" and len(card["hints"]) < 3:
+                await self.add_hint(s, a)
+                s["feedback"] = None
+                return
+            if not practice and card["mode"] == "discovery":
+                card["mode"] = s["mode"] = "guided"
+                s["feedback"] = None
+                return
+            s["feedback"] = {"tone": "neutral", "title": "Разберём этот шаг",
+                             "text": card["question"]["reference"] if practice else card["theory"]}
+            s["card"] = None
+            return
+
+        if grade.outcome == "correct":
+            s["feedback"] = {"tone": "success", "title": "Верно", "text": grade.feedback,
+                             "theory": card["theory"] if card["mode"] == "discovery" else None}
+            s["card"] = None
+            if practice and (card.get("coached") or card["hints"]):
+                s["feedback"]["title"] = "Теперь самостоятельно"
+            elif practice:
+                topic["material"] = {"theory": "\n\n".join(learning["material"]), "question": card["question"]}
+                self.advance_topic(s, topic)
+            elif card["ready_for_practice"]:
+                learning["stage"] = "practice"
+            return
+
+        card["last_attempt"] = text
+        if grade.outcome == "uncertain":
+            title = "Уточните ответ"
+        elif practice or card["mode"] == "discovery":
+            title = "Ещё одна попытка"
+            if practice:
+                card["coached"] = True
+        else:
+            title = "Разберём этот шаг"
+            s["card"] = None
+        s["feedback"] = {"tone": "neutral", "title": title, "text": grade.feedback}
 
     async def add_hint(self, s: dict, a: Action) -> None:
         card = self.target(s, a)
@@ -469,6 +547,7 @@ class Learning:
                 "уровень 2 — какой метод выбрать, уровень 3 — конкретный промежуточный шаг. "
                 "Учитывай последнюю попытку и не повторяй предыдущие подсказки.",
                 Hint, {"задача": card["question"]["prompt"], "тема": topic["summary"],
+                       "исходные данные": card.get("context"),
                        "уровень": level, "ход мысли ученика": a.answer or card.get("last_attempt"),
                        "предыдущие подсказки": card["hints"]},
             )

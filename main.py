@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -15,7 +16,8 @@ ROOT = Path(__file__).resolve().parent
 
 
 def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastAPI:
-    db = Database(db_path or ROOT / "data" / "marshostack.sqlite3")
+    configured_db = os.getenv("MARSHO_DB_PATH")
+    db = Database(db_path or (Path(configured_db) if configured_db else ROOT / "data" / "marshostack.sqlite3"))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

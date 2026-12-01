@@ -1,12 +1,16 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 from main import create_app
+from models import Lesson, Turn
 from services.llm import ProviderError
 
 
@@ -169,6 +173,37 @@ class AdaptiveLearning(unittest.TestCase):
         self.assertEqual(self.client.get(self.url).json(), self.state)
         self.action("unknown")
         self.assertEqual(self.state["phase"], "plan")
+
+    def test_restart_releases_pending_turn(self):
+        self.tutor.results.extend([OPEN_PROBE, {"kind": "plan", "text": "Начнём с HTTP.", "topics": TOPICS}])
+        self.start("Хочу понять HTTP на примерах.")
+        self.action("next")
+        previously_saved = self.state
+        lesson_id = self.state["id"]
+        pending_id = str(uuid4())
+        with self.client.app.state.learning.db.write() as session:
+            session.get(Lesson, lesson_id).active_request = pending_id
+            session.add(Turn(lesson_id=lesson_id, request_id=pending_id, payload={}, status="running"))
+        with TestClient(create_app(self.db_path, self.tutor), base_url="http://localhost") as restarted:
+            self.assertEqual(restarted.get(self.url).json(), previously_saved)
+            with Session(restarted.app.state.learning.db.engine) as session:
+                self.assertEqual(session.get(Turn, (lesson_id, pending_id)).status, "failed")
+            response = restarted.post(f"{self.url}/actions", json={
+                "request_id": str(uuid4()), "revision": previously_saved["revision"], "kind": "unknown",
+                "item_id": previously_saved["card"]["id"],
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["phase"], "plan")
+
+    def test_isolated_launch_does_not_open_the_default_database(self):
+        separate = self.db_path.with_name("isolated.sqlite3")
+        unused_root = self.db_path.parent / "unused-root"
+        with patch("main.ROOT", unused_root), patch.dict(os.environ, {"MARSHO_DB_PATH": str(separate)}):
+            with TestClient(create_app(tutor=self.tutor), base_url="http://localhost") as isolated:
+                response = isolated.post("/api/lessons", json={"source": "live", "goal": "Понять HTTP"})
+                self.assertEqual(response.status_code, 201)
+        self.assertTrue(separate.exists())
+        self.assertFalse((unused_root / "data").exists())
 
     def route(self, topics=TOPICS):
         self.tutor.results.extend([OPEN_PROBE, {"kind": "plan", "text": "Начнём с HTTP.", "topics": topics}])

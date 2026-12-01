@@ -18,7 +18,7 @@ const temp = mkdtempSync(join(existsSync(localTemp) ? localTemp : tmpdir(), "mar
 let server;
 async function startServer() {
   server = spawn(python, [join(__dirname, "adaptive_browser_server.py"), "--db", join(temp, "chat.sqlite3"),
-    "--port", root.port], {cwd: project, windowsHide: true, stdio: ["ignore", "ignore", "pipe"]});
+    "--port", root.port], {cwd: project, windowsHide: true, stdio: ["pipe", "ignore", "pipe"]});
   const child = server;
   await new Promise((resolveRun, rejectRun) => {
     let output = "";
@@ -40,8 +40,18 @@ async function startServer() {
 
 async function stopServer() {
   if (!server?.pid || server.exitCode !== null || server.signalCode !== null) return;
-  const exited = once(server, "exit");
-  server.kill();
+  const exited = once(server, "exit", {signal: AbortSignal.timeout(10000)});
+  server.stdin.end("stop\n");
+  await exited;
+}
+
+async function stopBrowser(browser) {
+  if (!browser) return;
+  const chromeProcess = browser.process();
+  await browser.disconnect();
+  if (!chromeProcess || chromeProcess.exitCode !== null || chromeProcess.signalCode !== null) return;
+  const exited = once(chromeProcess, "exit", {signal: AbortSignal.timeout(10000)});
+  chromeProcess.kill();
   await exited;
 }
 
@@ -49,7 +59,7 @@ async function run() {
   let browser;
   try {
     await startServer();
-    browser = await puppeteer.launch({executablePath: chrome, headless: true});
+    browser = await puppeteer.launch({executablePath: chrome, headless: true, pipe: true});
     const page = await browser.newPage();
     await page.setViewport({width: 1280, height: 900});
     page.setDefaultTimeout(8000);
@@ -217,12 +227,17 @@ async function run() {
     await openPanel("map", "SkillMap");
     assert.deepEqual(await states(), ["Освоено", "В процессе", "Не изучено"]);
     assert.deepEqual(errors, []);
-    console.log("Chrome (scripted model, NOT OpenRouter): scenarios A/B/C, mode switches, battle, map, review, notes/export, provider failure, restart passed.");
   } finally {
-    await browser?.close();
-    await stopServer();
-    rmSync(temp, {recursive: true, force: true});
+    try {
+      await stopServer();
+      rmSync(temp, {recursive: true, force: true});
+    } finally {
+      await stopBrowser(browser);
+    }
   }
+  await assert.rejects(fetch(new URL("api/status", root), {signal: AbortSignal.timeout(4000)}),
+    "The test server must stop listening, including the Python worker on Windows");
+  console.log("Chrome (scripted model, NOT OpenRouter): scenarios A/B/C, mode switches, battle, map, review, notes/export, provider failure, restart passed.");
 }
 
 run().catch(error => {

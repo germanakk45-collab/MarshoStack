@@ -3,6 +3,7 @@
 import argparse
 import sys
 from pathlib import Path
+from threading import Thread
 
 import uvicorn
 
@@ -88,4 +89,13 @@ if __name__ == "__main__":
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
     args = parser.parse_args()
-    uvicorn.run(create_app(args.db, BrowserFixture()), host="127.0.0.1", port=args.port, access_log=False)
+    server = uvicorn.Server(uvicorn.Config(
+        create_app(args.db, BrowserFixture()), host="127.0.0.1", port=args.port, access_log=False,
+    ))
+
+    def stop_on_stdin():
+        sys.stdin.readline()
+        server.should_exit = True
+
+    Thread(target=stop_on_stdin, daemon=True).start()
+    server.run()

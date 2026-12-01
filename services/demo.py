@@ -71,9 +71,14 @@ def plan(observations: list) -> dict:
 def step(title: str, retry: bool, practice: bool = False) -> dict:
     theory, prompt, options, correct, reference = TOPICS[title][1][int(retry)]
     if practice:
+        prompt, reference = {
+            "Равные дроби": ("Введите только числитель: 2/5 = ?/15.", "6"),
+            "Общий знаменатель": ("Введите наименьший общий знаменатель для 1/8 и 1/12.", "24"),
+            "Сложение дробей": ("Введите только результат: 1/2 + 1/8 = ?", "5/8"),
+        }[title]
         return {"theory": theory, "question": {
-            "kind": "open", "prompt": "Введите только результат: 1/2 + 1/8 = ?",
-            "options": [], "correct_id": None, "reference": "5/8",
+            "kind": "open", "prompt": prompt,
+            "options": [], "correct_id": None, "reference": reference,
         }}
     return {"theory": theory, "question": choice(prompt, options, correct, reference)}
 
@@ -87,12 +92,12 @@ def grade(answer: str, reference: str) -> dict:
     except (ValueError, ZeroDivisionError):
         correct = False
     return {"outcome": "correct" if correct else "incorrect",
-            "feedback": "Верно. Обе дроби приведены к одному размеру доли."
-            if correct else "Проверьте, совпадает ли размер долей перед сложением."}
+            "feedback": "Результат верен." if correct
+            else "Результат пока не сходится. Проверьте числа в каждом шаге или возьмите подсказку."}
 
 
-def hint(title: str, level: int, practice: bool) -> str:
-    if practice or title == "Сложение дробей":
+def hint(title: str, level: int) -> str:
+    if title == "Сложение дробей":
         hints = ("Посмотрите на знаменатели: доли пока разного размера.",
                  "Перепишите обе дроби с общим кратным в знаменателе.",
                  "После преобразования сложите два числителя, не меняя знаменатель.")

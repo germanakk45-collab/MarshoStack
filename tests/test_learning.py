@@ -82,6 +82,14 @@ class LearningFlow(unittest.TestCase):
         self.assertEqual(len(self.state["topics"]), 3)
         self.assertEqual(self.state["topics"][0]["title"], "Равные дроби")
 
+    def test_leaving_discovery_does_not_count_as_mastery(self):
+        self.route()
+        self.send("choose_mode", mode="discovery")
+        self.send("show_theory")
+        self.assertEqual(self.state["mode"], "guided")
+        self.assertTrue(self.state["card"]["theory"])
+        self.assertEqual(self.state["topics"][0]["status"], "active")
+
     def test_battle_is_voluntary_and_does_not_change_progress(self):
         self.route()
         url = f"/api/lessons/{self.state['id']}/actions"

@@ -23,7 +23,7 @@ class Action(StrictModel):
     request_id: UUID
     revision: int = Field(ge=0)
     kind: Literal[
-        "answer", "choose_mode", "next", "hint", "practice", "battle_start",
+        "answer", "choose_mode", "next", "hint", "show_theory", "practice", "battle_start",
         "battle_reply", "battle_finish", "review_start", "review_answer", "review_later",
     ]
     item_id: str | None = Field(default=None, max_length=40)

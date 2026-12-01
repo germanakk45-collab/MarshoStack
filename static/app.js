@@ -318,6 +318,8 @@ function renderCard(card) {
       });
     }));
   }
+  if (card.kind === "study" && !card.theory) controls.append(button(
+    "Показать объяснение", event => action("show_theory", { item_id: card.id }, event.currentTarget)));
   form.append(controls);
   form.addEventListener("submit", event => {
     event.preventDefault();

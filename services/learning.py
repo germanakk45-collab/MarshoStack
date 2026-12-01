@@ -203,6 +203,12 @@ class Learning:
             s["feedback"] = None
         elif a.kind == "hint":
             await self.add_hint(s, a)
+        elif a.kind == "show_theory":
+            card = self.target(s, a)
+            if card["kind"] != "study" or card.get("mode") != "discovery":
+                raise LearningError("Для этого задания объяснение недоступно.")
+            card["mode"] = s["mode"] = "guided"
+            s["feedback"] = None
         elif a.kind.startswith("battle_"):
             await self.battle_action(s, a)
         elif a.kind.startswith("review_"):
@@ -283,7 +289,7 @@ class Learning:
         level = len(card["hints"]) + 1
         topic = find_topic(s, card["topic_id"])
         if s["source"] == "demo":
-            text = demo.hint(topic["title"], level, card["kind"] == "practice")
+            text = demo.hint(topic["title"], level)
         else:
             result = await self.tutor.generate(
                 "practice", "Дай ровно одну короткую подсказку указанного уровня, без готового ответа.",

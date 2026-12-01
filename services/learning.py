@@ -1,4 +1,5 @@
 import asyncio
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from secrets import SystemRandom
@@ -34,6 +35,15 @@ def live_choice(draft: ChoiceDraft) -> Question:
         raise ProviderError("Модель предложила одинаковые варианты ответа. Попробуйте ещё раз.") from error
     SystemRandom().shuffle(question.options)
     return question
+
+
+def hint_reveals_answer(question: dict, hint: str) -> bool:
+    if question["kind"] == "choice":
+        answer = next(option["text"] for option in question["options"] if option["id"] == question["correct_id"])
+    else:
+        answer = question["reference"]
+    # Это проверка простого совпадения, а не универсальная оценка смысла.
+    return bool(1 <= len(answer) <= 48 and re.search(rf"(?<!\w){re.escape(answer)}(?!\w)", hint, re.IGNORECASE))
 
 
 def find_topic(state: dict, topic_id: str | None) -> dict:
@@ -322,11 +332,14 @@ class Learning:
             text = demo.hint(topic["title"], level)
         else:
             result = await self.tutor.generate(
-                "practice", "Дай ровно одну короткую подсказку указанного уровня, без готового ответа.",
+                "practice", "Дай одну короткую подсказку указанного уровня: назови действие, "
+                "которое ученик может сам выполнить. Не вычисляй итог и не называй ответ.",
                 Hint, {"задача": card["question"]["prompt"], "тема": topic["summary"],
                        "уровень": level, "ход мысли ученика": a.answer or card.get("last_attempt"),
                        "предыдущие подсказки": card["hints"]},
             )
+            if hint_reveals_answer(card["question"], result.text):
+                raise ProviderError("Модель раскрыла ответ вместо подсказки. Запросите другую подсказку.")
             text = ("ИИ: " if s["source"] == "demo" else "") + result.text
         card["hints"].append(text)
 

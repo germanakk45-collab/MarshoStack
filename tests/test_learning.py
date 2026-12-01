@@ -111,23 +111,37 @@ class LearningFlow(unittest.TestCase):
 
         class FakeTutor:
             available = True
+            reveal = False
+            repeat = False
 
             async def generate(self, role, instruction, schema, context):
                 requests.append(role)
                 if schema is Hint:
-                    return Hint(text="Ищите общее кратное знаменателей.")
+                    return Hint(text="Ответ — 12." if self.reveal else "Ищите общее кратное знаменателей.")
+                if self.repeat:
+                    return BattleReply(text=context["дискуссия"][0]["text"].replace("позицию", "позицю"))
                 return BattleReply(text="Разделите применимость способа и удобство вычисления.")
 
-        self.client.app.state.learning.tutor = FakeTutor()
+        tutor = FakeTutor()
+        self.client.app.state.learning.tutor = tutor
         self.route()
         self.send("choose_mode", mode="discovery")
+        url = f"/api/lessons/{self.state['id']}/actions"
+        tutor.reveal = True
+        self.assertEqual(self.client.post(url, json=self.body("hint", use_live=True)).status_code, 503)
+        tutor.reveal = False
         self.send("hint", use_live=True)
         self.assertIn("ИИ:", self.state["card"]["hints"][0])
+        self.assertEqual(len(self.state["card"]["hints"]), 1)
         self.send("answer", option_id="b")
         self.send("battle_start", topic_id="t1", use_live=True)
         self.assertEqual(self.state["battle"]["source"], "live")
+        tutor.repeat = True
+        self.assertEqual(self.client.post(url, json=self.body("battle_reply", answer="12 удобнее.")).status_code, 503)
+        tutor.repeat = False
         self.send("battle_reply", answer="12 удобнее 24.")
-        self.assertEqual(requests, ["practice", "battle"])
+        self.assertEqual(len(self.state["battle"]["messages"]), 3)
+        self.assertEqual(requests, ["practice", "practice", "battle", "battle"])
 
     def test_notes_and_review_use_only_mastered_topics(self):
         self.route()

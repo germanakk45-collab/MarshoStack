@@ -1,4 +1,5 @@
 import re
+from difflib import SequenceMatcher
 
 from schemas import BattleOpening, BattleReply
 from services import demo
@@ -39,7 +40,11 @@ async def respond(tutor: Tutor, source: str, topic: dict, messages: list[dict], 
         "battle", instruction, BattleReply,
         battle_context(topic) | {"дискуссия": messages},
     )
-    normalize = lambda text: re.sub(r"\W+", "", text).casefold()
-    if any(normalize(result.text) == normalize(m["text"]) for m in messages if m["role"] == "tutor"):
+    def normalize(text: str) -> str:
+        return re.sub(r"\W+", "", text).casefold()
+
+    text = normalize(result.text)
+    if any(SequenceMatcher(None, text, normalize(m["text"])).ratio() >= 0.88
+           for m in messages if m["role"] == "tutor"):
         raise ProviderError("Модель повторила прежнюю реплику. Попробуйте переформулировать довод.")
     return result.text

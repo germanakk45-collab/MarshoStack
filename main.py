@@ -1,0 +1,74 @@
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from database import Database
+from routers.lessons import router
+from services.learning import Learning, LearningError
+from services.llm import ProviderError, Tutor
+
+ROOT = Path(__file__).resolve().parent
+
+
+def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastAPI:
+    db = Database(db_path or ROOT / "data" / "marshostack.sqlite3")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        db.initialize()
+        app.state.learning = Learning(db, tutor or Tutor())
+        try:
+            yield
+        finally:
+            db.engine.dispose()
+
+    app = FastAPI(title="MarshoStack", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+    @app.middleware("http")
+    async def browser_boundary(request: Request, call_next):
+        if request.method == "POST" and request.url.path.startswith("/api/"):
+            origin = request.headers.get("origin")
+            if (origin is not None and origin != f"{request.url.scheme}://{request.headers.get('host')}"
+                or request.headers.get("sec-fetch-site") not in {None, "same-origin"}):
+                return JSONResponse({"detail": "Запрос с другого сайта отклонён."}, status_code=403)
+            if request.headers.get("content-type", "").split(";")[0] != "application/json":
+                return JSONResponse({"detail": "Ожидается JSON."}, status_code=415)
+            if len(await request.body()) > 8192:
+                return JSONResponse({"detail": "Запрос слишком длинный."}, status_code=413)
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        )
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(LearningError)
+    async def learning_error(_request, error):
+        return JSONResponse({"detail": str(error)}, status_code=error.status)
+
+    @app.exception_handler(ProviderError)
+    async def provider_error(_request, error):
+        return JSONResponse({"detail": str(error)}, status_code=503)
+
+    @app.get("/", include_in_schema=False)
+    def home():
+        return FileResponse(ROOT / "static" / "index.html")
+
+    @app.get("/notice", include_in_schema=False)
+    def notice():
+        return FileResponse(ROOT / "NOTICE.md", media_type="text/plain")
+
+    app.include_router(router)
+    app.mount("/static", StaticFiles(directory=ROOT / "static", check_dir=False), name="static")
+    return app
+
+
+app = create_app()

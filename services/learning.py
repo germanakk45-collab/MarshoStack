@@ -2,7 +2,6 @@ import asyncio
 import re
 from copy import deepcopy
 from datetime import datetime, timezone
-from secrets import SystemRandom
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -15,7 +14,7 @@ from schemas import (
     Action, Assessment, ChatReply, ChoiceDraft, DiscoveryDraft, GuidedDraft, Hint, OpenDraft, Plan,
     Question, RouteDraft, StartLesson, Step,
 )
-from services import battle, demo, review, transcript
+from services import adaptive, battle, demo, review, transcript
 from services.llm import ProviderError, Tutor
 from services.transcript import visible_card
 
@@ -35,13 +34,7 @@ def live_choice(draft: ChoiceDraft) -> Question:
         question = draft.question()
     except ValidationError as error:
         raise ProviderError("Модель предложила одинаковые варианты ответа. Попробуйте ещё раз.") from error
-    SystemRandom().shuffle(question.options)
-    correct = question.correct_id
-    for new_id, option in zip("abc", question.options):
-        if option.id == correct:
-            question.correct_id = new_id
-        option.id = new_id
-    return question
+    return adaptive.shuffle_choice(question)
 
 
 def hint_reveals_answer(question: dict, hint: str) -> bool:
@@ -67,6 +60,7 @@ def public_lesson(lesson: Lesson) -> dict:
         "id": lesson.id, "revision": lesson.revision, "busy": lesson.active_request is not None,
         "goal": s["goal"], "title": s.get("title", s["goal"]), "source": s["source"],
         "phase": s["phase"], "mode": s["mode"], "transcript": transcript.history(s),
+        "adaptive": s.get("engine_version") == 2,
         "assessment": s["assessment"], "diagnostic_step": len(s["observations"]) + 1,
         "current": s["current"], "card": visible_card(s["card"]), "feedback": s["feedback"],
         "battle": s.get("battle"),
@@ -137,7 +131,10 @@ class Learning:
             "assessment": None, "observations": [], "card": None, "feedback": None,
             "retry": 0, "created": datetime.now(timezone.utc).timestamp(),
         }
-        state["card"] = new_card(await self.diagnostic(state), "diagnostic")
+        if data.source == "live":
+            state.update(engine_version=2, phase="intro", mode=data.mode or "guided", clarifications=[])
+        else:
+            state["card"] = new_card(await self.diagnostic(state), "diagnostic")
         state["transcript"] = transcript.history(state)
         with self.db.write() as session:
             lesson = Lesson(id=str(uuid4()), revision=0, state=state)
@@ -214,6 +211,30 @@ class Learning:
         except ValidationError as error:
             raise ProviderError("Модель не предложила две разные темы. Попробуйте ещё раз.") from error
 
+    @staticmethod
+    def install_plan(s: dict, assessment: str, topics) -> None:
+        s["assessment"] = assessment
+        s["topics"] = [
+            {"id": f"t{i}", "title": topic.title, "summary": topic.summary,
+             "requires": [f"t{ref}" for ref in topic.requires], "material": None}
+            for i, topic in enumerate(topics, 1)
+        ]
+        s["card"], s["phase"], s["current"] = None, "plan", s["topics"][0]["id"]
+
+    async def probe_turn(self, s: dict) -> None:
+        result = await adaptive.probe(self.tutor, s)
+        s["card"] = None
+        if result.topics is not None:
+            self.install_plan(s, result.text, result.topics)
+            return
+        s["_probe_text"] = result.text
+        if result.question is not None:
+            s["phase"] = "diagnosis"
+            s["card"] = new_card(adaptive.question(result.question), "diagnostic")
+        else:
+            s["phase"] = "clarify"
+            s["pending_clarification"] = result.text
+
     async def exercise(self, s: dict, topic: dict, practice: bool = False) -> dict:
         background = None
         if s["source"] == "demo":
@@ -259,7 +280,14 @@ class Learning:
                         mode="discovery" if practice else s["mode"], theory=step.theory, context=background)
 
     async def apply(self, s: dict, a: Action) -> None:
-        if a.kind in {"answer", "unknown"}:
+        if a.kind == "next" and s["phase"] == "intro":
+            await self.probe_turn(s)
+        elif a.kind == "clarify":
+            if s["phase"] != "clarify" or not a.answer:
+                raise LearningError("Сейчас нет открытого уточняющего вопроса.")
+            s["clarifications"].append({"вопрос": s.pop("pending_clarification"), "ответ": a.answer})
+            await self.probe_turn(s)
+        elif a.kind in {"answer", "unknown"}:
             await self.answer(s, a)
         elif a.kind == "ask":
             await self.ask(s, a)
@@ -377,19 +405,17 @@ class Learning:
         else:
             grade, text = await self.evaluate(s, card["question"], a)
         if card["kind"] == "diagnostic":
-            s["observations"].append({"question": card["question"]["prompt"], "answer": text,
-                                      "outcome": grade.outcome})
+            observation = {"question": card["question"]["prompt"], "answer": text, "outcome": grade.outcome}
+            if s.get("engine_version") == 2:
+                s["observations"].append(observation | {"kind": card["question"]["kind"]})
+                await self.probe_turn(s)
+                return
+            s["observations"].append(observation)
             if len(s["observations"]) < 2:
                 s["card"] = new_card(await self.diagnostic(s), "diagnostic")
                 return
             plan = await self.make_plan(s)
-            s["assessment"] = plan.assessment
-            s["topics"] = [
-                {"id": f"t{i}", "title": topic.title, "summary": topic.summary,
-                 "requires": [f"t{ref}" for ref in topic.requires], "material": None}
-                for i, topic in enumerate(plan.topics, 1)
-            ]
-            s["card"], s["phase"], s["current"] = None, "plan", s["topics"][0]["id"]
+            self.install_plan(s, plan.assessment, plan.topics)
             return
 
         topic = find_topic(s, card["topic_id"])

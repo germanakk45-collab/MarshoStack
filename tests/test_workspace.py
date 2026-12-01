@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from main import create_app
-from schemas import Assessment, ChatReply, ChoiceDraft, DiscoveryDraft, GuidedDraft, Hint, RouteDraft
+from schemas import Assessment, ChatReply, ChoiceDraft, DiscoveryDraft, GuidedDraft, Hint, ProbeTurn, RouteDraft
 from services.llm import ProviderError
 
 
@@ -22,6 +22,19 @@ class FixtureModel:
         self.calls.append((schema, context))
         if self.fail:
             raise ProviderError("Тестовая ошибка провайдера.")
+        if schema is ProbeTurn:
+            evidence = context["наблюдения"]
+            if len(evidence) < 2:
+                return ProbeTurn.model_validate({
+                    "kind": "probe", "text": "Уточним исходные знания.",
+                    "question": {"kind": "choice", "prompt": f"Что верно в случае {len(evidence) + 1}?",
+                                 "reference": "Проверим на простом примере.", "options": ["Один", "Два", "Три"]},
+                })
+            return ProbeTurn.model_validate({
+                "kind": "plan", "text": "Ещё немного практики.",
+                "topics": [{"title": "Базовый случай", "summary": "Условие остановки.", "requires": []},
+                           {"title": "Рекурсивный шаг", "summary": "Уменьшение задачи.", "requires": [1]}],
+            })
         if schema in {ChoiceDraft, GuidedDraft}:
             kwargs = {"theory": "### Идея\n\n```python\nreturn 1\n```"} if schema is GuidedDraft else {}
             return schema(prompt="Что верно?", correct_answer="Один", distractor_one="Два",
@@ -99,6 +112,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_live_contract_carries_context_and_preserves_state_on_failure(self):
         self.start("live")
+        self.act("next")
         for _ in range(2):
             self.assertEqual([o["id"] for o in self.chat["card"]["options"]], list("abc"))
             correct = next(o["id"] for o in self.chat["card"]["options"] if o["text"] == "Один")

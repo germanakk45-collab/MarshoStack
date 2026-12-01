@@ -44,6 +44,8 @@ def history(s: dict) -> list:
         return s["transcript"]
     log = []
     post(log, s["goal"], "learner")
+    if s["phase"] == "intro":
+        return log
     post(log, "Офлайн-пример о дробях. Здесь используются готовые задания, а не модель."
          if s["source"] == "demo" else "Начнём с двух коротких вопросов, чтобы подобрать маршрут под вашу цель.")
     for observation in s["observations"]:
@@ -89,21 +91,25 @@ def record(s: dict, before: dict, action: Action) -> None:
     elif kind == "ask":
         post(log, action.answer, "learner")
         post(log, s.pop("_reply"))
+    elif kind == "clarify":
+        post(log, action.answer, "learner")
+    if probe_text := s.pop("_probe_text", None):
+        post(log, probe_text)
     if kind == "set_mode":
         post(log, "/discovery" if action.mode == "discovery" else "/learn", "learner")
-        if s["phase"] == "diagnosis":
+        if s["phase"] in {"intro", "clarify", "diagnosis"}:
             post(log, f"После диагностики продолжим в режиме {MODE_NAMES[s['mode']]}.")
         elif s["mode"] == before["mode"]:
             post(log, f"Режим {MODE_NAMES[s['mode']]} уже выбран.")
         elif s["phase"] == "complete":
             post(log, f"Выбран режим {MODE_NAMES[s['mode']]}. Прогресс сохранён, можно открыть практику.")
-    if s["mode"] != before["mode"] and s["phase"] != "diagnosis":
+    if s["mode"] != before["mode"] and s["phase"] not in {"intro", "clarify", "diagnosis"}:
         post(log, f"Режим обучения: {MODE_NAMES[s['mode']]}.")
     for key in ("feedback", "review_feedback"):
         if s.get(key) and (s[key] != before[key] or kind in {"answer", "unknown", "review_answer", "review_unknown"}
                            and key == ("review_feedback" if kind.startswith("review") else "feedback")):
             feedback_entry(log, s[key])
-    if s["phase"] == "plan" and before["phase"] == "diagnosis":
+    if s["phase"] == "plan" and before["phase"] != "plan":
         plan_entry(log, s)
     if s["phase"] == "complete" and before["phase"] != "complete":
         post(log, "Вы прошли все темы маршрута. Закрепите материал на практике или сохраните конспект.",

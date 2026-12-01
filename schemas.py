@@ -37,7 +37,7 @@ class Action(StrictModel):
     kind: Literal[
         "answer", "choose_mode", "next", "hint", "show_theory", "practice", "battle_start",
         "battle_reply", "battle_finish", "review_start", "review_answer", "review_later",
-        "set_mode", "ask", "unknown", "review_unknown",
+        "set_mode", "ask", "unknown", "review_unknown", "clarify",
     ]
     item_id: str | None = Field(default=None, max_length=40)
     topic_id: str | None = Field(default=None, max_length=24)

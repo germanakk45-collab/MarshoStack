@@ -130,6 +130,7 @@ function updateComposer() {
   $("ask-toggle").textContent = ask ? "Режим: вопрос" : "Спросить наставника";
   input.placeholder = !chat ? "Например, разобраться в рекурсии" :
     inBattle ? "Ваш аргумент или возражение" :
+    chat.phase === "clarify" ? "Ответьте своими словами" :
     ask ? "Что хотите уточнить?" :
     card?.answer_kind === "open" ? "Напишите ваш ответ" : "Напишите сообщение";
   $("composer-help").textContent = pending ? "Готовим ответ…" :
@@ -229,10 +230,6 @@ async function start(source, goal, mode = startMode) {
     notice("Введите учебную цель от 1 до 180 символов.", true);
     return;
   }
-  if (source === "live" && !status?.live_available) {
-    notice("Для новой темы настройте провайдер. Офлайн пример о дробях доступен без модели.", true);
-    return;
-  }
   notice();
   pendingState(true);
   try {
@@ -244,13 +241,14 @@ async function start(source, goal, mode = startMode) {
     ask = false;
     await refreshHistory().catch(reportError);
     renderWorkspace();
-    announce("Диагностика началась.");
+    announce("Учебный чат создан.");
     focusComposer();
   } catch (error) {
     reportError(error);
   } finally {
     pendingState(false);
   }
+  if (source === "live" && chat?.phase === "intro") await act("next");
 }
 
 async function act(kind, extra = {}, {consume = false, focus = true, closePanel = false} = {}) {
@@ -356,6 +354,8 @@ function submitMessage() {
   }
   if (!chat) return start("live", text);
   if (chat.battle?.open) return act("battle_reply", {answer: text}, {consume: true});
+  if (chat.phase === "clarify") return act("clarify", {answer: text}, {consume: true});
+  if (chat.phase === "intro") return act("next");
   const card = activeCard(chat);
   if (card && !ask) {
     const review = card.kind === "review";
@@ -403,7 +403,7 @@ function openUtility(name) {
   const mastered = chat.topics.filter(topic => topic.status === "mastered");
   if (name === "map") {
     const content = el("div", "utility-stack");
-    if (!chat.topics.length) content.append(muted("Маршрут появится после двух вопросов диагностики."));
+    if (!chat.topics.length) content.append(muted("Маршрут появится после диагностики."));
     for (const [i, topic] of chat.topics.entries()) {
       const section = el("section", "topic-box");
       const header = el("div", "topic-header");

@@ -67,7 +67,8 @@ function cardView(card, chat, handlers, {active = false, compact = false} = {}) 
   const block = el("article", "lesson-block question-block");
   block.dataset.cardId = card.id;
   if (active) block.id = "active-card";
-  const diagnosticStep = card.kind === "diagnostic" && active ? ` · ${chat.diagnostic_step} из 2` : "";
+  const diagnosticStep = card.kind === "diagnostic" && active && !chat.adaptive ?
+    ` · ${chat.diagnostic_step} из 2` : "";
   const label = compact ? "Текущее задание" :
     card.mode === "discovery" && card.kind === "study" ? "Discovery" : cardLabels[card.kind];
   block.append(el("div", "block-label caption-4", label + diagnosticStep));
@@ -119,6 +120,8 @@ function continueRow(chat, handlers) {
   const row = el("div", "inline-actions followups");
   if (chat.battle?.open) {
     row.append(button("Завершить дискуссию", "quiet", () => handlers.act("battle_finish")));
+  } else if (chat.phase === "intro") {
+    row.append(button("Запросить ответ наставника", "primary", () => handlers.act("next"), "next"));
   } else if (chat.phase === "plan") {
     row.append(
       button("С объяснениями", chat.mode !== "discovery" ? "primary" : "quiet",

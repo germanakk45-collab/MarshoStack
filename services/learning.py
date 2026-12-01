@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from database import Database
 from models import Lesson, Turn
 from schemas import Action, Assessment, Hint, Plan, Question, StartLesson, Step
-from services import demo
+from services import battle, demo
 from services.llm import ProviderError, Tutor
 
 
@@ -46,6 +46,7 @@ def public_lesson(lesson: Lesson) -> dict:
         "goal": s["goal"], "source": s["source"], "phase": s["phase"], "mode": s["mode"],
         "assessment": s["assessment"], "diagnostic_step": len(s["observations"]) + 1,
         "current": s["current"], "card": visible, "feedback": s["feedback"],
+        "battle": s.get("battle"),
         "topics": [
             {"id": t["id"], "title": t["title"], "summary": t["summary"], "requires": t["requires"],
              "status": "mastered" if t["material"] else "active" if t["id"] == s["current"] else "unseen",
@@ -193,6 +194,8 @@ class Learning:
             s["feedback"] = None
         elif a.kind == "hint":
             await self.add_hint(s, a)
+        elif a.kind.startswith("battle_"):
+            await self.battle_action(s, a)
         else:
             raise LearningError("Это действие ещё недоступно.")
 
@@ -276,3 +279,40 @@ class Learning:
             )
             text = result.text
         card["hints"].append(text)
+
+    async def battle_action(self, s: dict, a: Action) -> None:
+        active = s.get("battle")
+        if a.kind == "battle_start":
+            if active and active["open"]:
+                raise LearningError("Сначала завершите текущую дискуссию.")
+            topic = find_topic(s, a.topic_id)
+            if not topic["material"]:
+                raise LearningError("Дискуссия открывается после освоения темы.")
+            opening = await battle.open_battle(self.tutor, s["source"], topic)
+            if not opening.suitable:
+                raise LearningError(opening.prompt)
+            s["battle"] = {"topic_id": topic["id"], "open": True, "summary": None,
+                           "messages": [{"role": "tutor", "text": opening.prompt}]}
+            return
+        if not active or not active["open"]:
+            raise LearningError("Сейчас нет открытой дискуссии.")
+        messages = active["messages"]
+        if a.kind == "battle_finish":
+            active["open"] = False
+            if len(messages) == 1:
+                active["summary"] = "Дискуссия завершена до первого аргумента. Пока нечего оценивать."
+                return
+            try:
+                topic = find_topic(s, active["topic_id"])
+                active["summary"] = await battle.respond(self.tutor, s["source"], topic, messages, True)
+            except ProviderError:
+                active["summary"] = "Дискуссия завершена. Модель не смогла подготовить итог; реплики сохранены."
+            return
+        if not a.answer:
+            raise LearningError("Напишите свой аргумент.")
+        if len(messages) >= 13:
+            raise LearningError("Для короткого формата достаточно шести реплик. Подведите итог.")
+        topic = find_topic(s, active["topic_id"])
+        messages.append({"role": "learner", "text": a.answer})
+        reply = await battle.respond(self.tutor, s["source"], topic, messages, False)
+        messages.append({"role": "tutor", "text": reply})

@@ -80,6 +80,21 @@ class LearningFlow(unittest.TestCase):
         self.assertEqual(len(self.state["topics"]), 3)
         self.assertEqual(self.state["topics"][0]["title"], "Равные дроби")
 
+    def test_battle_is_voluntary_and_does_not_change_progress(self):
+        self.route()
+        url = f"/api/lessons/{self.state['id']}/actions"
+        self.assertEqual(self.client.post(url, json=self.body("battle_start", topic_id="t1")).status_code, 400)
+        self.send("choose_mode", mode="guided")
+        self.send("answer", option_id="b")
+        before = self.state["topics"]
+        self.send("battle_start", topic_id="t1")
+        self.send("battle_reply", answer="12 меньше 24 и кратно обоим знаменателям.")
+        self.assertIn("Хорошее возражение", self.state["battle"]["messages"][-1]["text"])
+        self.send("battle_finish")
+        self.assertFalse(self.state["battle"]["open"])
+        self.assertTrue(self.state["battle"]["summary"])
+        self.assertEqual(self.state["topics"], before)
+
     def test_request_replay_and_browser_boundary(self):
         self.start()
         url = f"/api/lessons/{self.state['id']}/actions"

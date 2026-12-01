@@ -318,7 +318,7 @@ class Learning:
             raise LearningError("Больше подсказок нет. Попробуйте применить предыдущие.")
         level = len(card["hints"]) + 1
         topic = find_topic(s, card["topic_id"])
-        if s["source"] == "demo":
+        if s["source"] == "demo" and not a.use_live:
             text = demo.hint(topic["title"], level)
         else:
             result = await self.tutor.generate(
@@ -327,7 +327,7 @@ class Learning:
                        "уровень": level, "ход мысли ученика": a.answer or card.get("last_attempt"),
                        "предыдущие подсказки": card["hints"]},
             )
-            text = result.text
+            text = ("ИИ: " if s["source"] == "demo" else "") + result.text
         card["hints"].append(text)
 
     async def battle_action(self, s: dict, a: Action) -> None:
@@ -339,7 +339,11 @@ class Learning:
             if not topic["material"]:
                 raise LearningError("Дискуссия открывается после освоения темы.")
             source = "live" if a.use_live else s["source"]
-            opening = await battle.open_battle(self.tutor, source, topic)
+            if source == "live" and not self.tutor.available:
+                raise ProviderError("ИИ не настроен. Подключите модель или выберите офлайн-дискуссию.")
+            # У готового урока подходящий спор уже составлен. В живом режиме
+            # модель отвечает на новые реплики, а не переизобретает условие.
+            opening = await battle.open_battle(self.tutor, s["source"], topic)
             if not opening.suitable:
                 raise LearningError(opening.prompt)
             s["battle"] = {"topic_id": topic["id"], "source": source, "open": True, "summary": None,

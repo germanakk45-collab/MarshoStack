@@ -310,13 +310,16 @@ function renderCard(card) {
   if (reviewing) {
     controls.append(button("Отложить", event => action("review_later", { item_id: card.id }, event.currentTarget)));
   } else if (!card.theory && !diagnostic && card.hints.length < 3) {
-    controls.append(button("Взять подсказку", event => {
+    function requestHint(event, useLive = false) {
       const draft = openInput?.value;
-      action("hint", { item_id: card.id, answer: draft || "" }, event.currentTarget).then(() => {
+      action("hint", { item_id: card.id, answer: draft || "", use_live: useLive }, event.currentTarget).then(() => {
         const newInput = screen.querySelector(".answer-form textarea");
         if (draft && newInput) newInput.value = draft;
       });
-    }));
+    }
+    controls.append(button("Взять подсказку", requestHint));
+    if (lesson.source === "demo" && config.live_available)
+      controls.append(button("Подсказка от ИИ", event => requestHint(event, true)));
   }
   if (card.kind === "study" && !card.theory) controls.append(button(
     "Показать объяснение", event => action("show_theory", { item_id: card.id }, event.currentTarget)));
@@ -340,7 +343,8 @@ function studio() {
   if (!lesson) return empty("Learning Studio", "Задайте цель, чтобы пройти диагностику и начать урок.");
   const root = el("div");
   root.append(sectionHead("Learning Studio", lesson.goal, lesson.source === "demo" ?
-    `${demoLabel}. Вопросы и объяснения подготовлены заранее.` : "Урок с настроенной моделью."));
+    `${demoLabel}. Вопросы и объяснения подготовлены заранее.${config.live_available ? " Подсказку от ИИ можно запросить отдельно." : ""}` :
+    "Урок с настроенной моделью."));
   const grid = el("div", "content-grid");
   const work = el("div", "stack");
   if (lesson.feedback) {
@@ -466,7 +470,7 @@ function battle() {
   const talk = lesson.battle;
   const liveTalk = (talk?.source || lesson.source) === "live";
   root.append(sectionHead("Knowledge Battle", "Проверьте силу аргумента", liveTalk
-    ? `Защитите свою позицию, разберите возражение или поправьте ИИ.${lesson.source === "demo" ? " Учебный материал взят из готового примера, но реплики генерирует модель." : ""}`
+    ? `Защитите свою позицию, разберите возражение или поправьте ИИ.${lesson.source === "demo" ? " Материал и первый вопрос подготовлены заранее. На ваши доводы отвечает модель." : ""}`
     : `${demoLabel}. Если выбрать офлайн-дискуссию, реплики будут сценарными.`));
   if (!mastered.length) {
     const box = panel("Сначала освойте тему", "Закончите проверку в Learning Studio. После этого тема появится здесь.");

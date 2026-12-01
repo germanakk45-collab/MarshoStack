@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from main import create_app
+from schemas import BattleReply, Hint
 from services.review import after_answer, available, schedule
 
 
@@ -104,6 +105,29 @@ class LearningFlow(unittest.TestCase):
         self.assertFalse(self.state["battle"]["open"])
         self.assertTrue(self.state["battle"]["summary"])
         self.assertEqual(self.state["topics"], before)
+
+    def test_prepared_lesson_can_explicitly_request_model_actions(self):
+        requests = []
+
+        class FakeTutor:
+            available = True
+
+            async def generate(self, role, instruction, schema, context):
+                requests.append(role)
+                if schema is Hint:
+                    return Hint(text="Ищите общее кратное знаменателей.")
+                return BattleReply(text="Разделите применимость способа и удобство вычисления.")
+
+        self.client.app.state.learning.tutor = FakeTutor()
+        self.route()
+        self.send("choose_mode", mode="discovery")
+        self.send("hint", use_live=True)
+        self.assertIn("ИИ:", self.state["card"]["hints"][0])
+        self.send("answer", option_id="b")
+        self.send("battle_start", topic_id="t1", use_live=True)
+        self.assertEqual(self.state["battle"]["source"], "live")
+        self.send("battle_reply", answer="12 удобнее 24.")
+        self.assertEqual(requests, ["practice", "battle"])
 
     def test_notes_and_review_use_only_mastered_topics(self):
         self.route()

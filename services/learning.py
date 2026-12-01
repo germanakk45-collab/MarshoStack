@@ -6,16 +6,18 @@ from secrets import SystemRandom
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from database import Database
 from models import Lesson, Turn
 from schemas import (
-    Action, Assessment, ChoiceDraft, GuidedDraft, Hint, OpenDraft, Plan, Question, RouteDraft, StartLesson, Step,
+    Action, Assessment, ChatReply, ChoiceDraft, DiscoveryDraft, GuidedDraft, Hint, OpenDraft, Plan,
+    Question, RouteDraft, StartLesson, Step,
 )
-from services import battle, demo, review
+from services import battle, demo, review, transcript
 from services.llm import ProviderError, Tutor
+from services.transcript import visible_card
 
 
 class LearningError(RuntimeError):
@@ -34,6 +36,11 @@ def live_choice(draft: ChoiceDraft) -> Question:
     except ValidationError as error:
         raise ProviderError("Модель предложила одинаковые варианты ответа. Попробуйте ещё раз.") from error
     SystemRandom().shuffle(question.options)
+    correct = question.correct_id
+    for new_id, option in zip("abc", question.options):
+        if option.id == correct:
+            question.correct_id = new_id
+        option.id = new_id
     return question
 
 
@@ -53,24 +60,13 @@ def find_topic(state: dict, topic_id: str | None) -> dict:
     raise LearningError("Тема не найдена.", 404)
 
 
-def visible_card(card: dict | None) -> dict | None:
-    if not card:
-        return None
-    question = card["question"]
-    return {
-        "id": card["id"], "kind": card["kind"], "answer_kind": question["kind"],
-        "prompt": question["prompt"], "options": question["options"],
-        "hints": card["hints"], "topic_id": card.get("topic_id"),
-        "theory": card.get("theory") if card.get("mode") == "guided" else None,
-    }
-
-
 def public_lesson(lesson: Lesson) -> dict:
     s = lesson.state
     scheduled = [t for t in s["topics"] if t.get("review")]
     return {
         "id": lesson.id, "revision": lesson.revision, "busy": lesson.active_request is not None,
-        "goal": s["goal"], "source": s["source"], "phase": s["phase"], "mode": s["mode"],
+        "goal": s["goal"], "title": s.get("title", s["goal"]), "source": s["source"],
+        "phase": s["phase"], "mode": s["mode"], "transcript": transcript.history(s),
         "assessment": s["assessment"], "diagnostic_step": len(s["observations"]) + 1,
         "current": s["current"], "card": visible_card(s["card"]), "feedback": s["feedback"],
         "battle": s.get("battle"),
@@ -100,20 +96,49 @@ class Learning:
                 raise LearningError("Урок не найден.", 404)
             return public_lesson(lesson)
 
-    def list(self) -> list[dict]:
+    def list(self, query: str = "") -> list[dict]:
+        term = query.strip().casefold()
         with Session(self.db.engine) as session:
-            lessons = session.scalars(select(Lesson).order_by(Lesson.state["created"].as_float().desc()).limit(30))
-            return [{"id": row.id, "goal": row.state["goal"], "source": row.state["source"]}
-                    for row in lessons]
+            lessons = session.scalars(select(Lesson).order_by(Lesson.state["created"].as_float().desc()))
+            result = []
+            for row in lessons:
+                s = row.state
+                title = s.get("title", s["goal"])
+                if term in title.casefold() or term in s["goal"].casefold():
+                    result.append({"id": row.id, "goal": s["goal"], "source": s["source"], "title": title})
+            return result
+
+    def rename(self, lesson_id: str, title: str) -> dict:
+        with self.db.write() as session:
+            lesson = self.editable(session, lesson_id)
+            lesson.state = {**lesson.state, "title": title}
+            lesson.revision += 1
+            return public_lesson(lesson)
+
+    def delete(self, lesson_id: str) -> None:
+        with self.db.write() as session:
+            lesson = self.editable(session, lesson_id)
+            session.execute(delete(Turn).where(Turn.lesson_id == lesson_id))
+            session.delete(lesson)
+
+    @staticmethod
+    def editable(session: Session, lesson_id: str) -> Lesson:
+        lesson = session.get(Lesson, lesson_id)
+        if not lesson:
+            raise LearningError("Чат не найден.", 404)
+        if lesson.active_request:
+            raise LearningError("Дождитесь ответа перед изменением чата.", 409)
+        return lesson
 
     async def start(self, data: StartLesson) -> dict:
         state = {
             "goal": demo.GOAL if data.source == "demo" else data.goal, "source": data.source,
-            "phase": "diagnosis", "mode": None, "topics": [], "current": None,
+            "phase": "diagnosis", "mode": data.mode, "topics": [], "current": None,
             "assessment": None, "observations": [], "card": None, "feedback": None,
             "retry": 0, "created": datetime.now(timezone.utc).timestamp(),
         }
         state["card"] = new_card(await self.diagnostic(state), "diagnostic")
+        state["transcript"] = transcript.history(state)
         with self.db.write() as session:
             lesson = Lesson(id=str(uuid4()), revision=0, state=state)
             session.add(lesson)
@@ -140,7 +165,10 @@ class Learning:
             state = deepcopy(lesson.state)
 
         try:
+            state["transcript"] = transcript.history(state)
+            before = transcript.snapshot(state)
             await self.apply(state, action)
+            transcript.record(state, before, action)
             with self.db.write() as session:
                 lesson = session.get(Lesson, lesson_id)
                 if not lesson or lesson.active_request != key or lesson.revision != action.revision:
@@ -187,8 +215,13 @@ class Learning:
             raise ProviderError("Модель не предложила две разные темы. Попробуйте ещё раз.") from error
 
     async def exercise(self, s: dict, topic: dict, practice: bool = False) -> dict:
+        background = None
         if s["source"] == "demo":
             step = Step.model_validate(demo.step(topic["title"], s["retry"] % 2 == 1, practice))
+            if not practice and s["mode"] == "discovery":
+                background = demo.discovery_context(topic["title"])
+            elif practice:
+                background = topic["summary"]
         else:
             context = {"цель": s["goal"], "тема": topic["title"], "фокус": topic["summary"],
                        "изученное": [t["title"] for t in s["topics"] if t["material"]],
@@ -203,21 +236,35 @@ class Learning:
                 )
                 step = Step(theory=draft.theory, question=live_choice(draft))
             else:
-                task = await self.tutor.generate(
-                    "practice" if practice else "teacher",
-                    "Напиши выполнимую задачу с коротким открытым ответом. Не раскрывай ответ в prompt. "
-                    "reference — полный правильный ответ, theory — краткое объяснение после решения.",
-                    OpenDraft, context,
-                )
+                if practice:
+                    task = await self.tutor.generate(
+                        "practice", "Напиши выполнимую задачу с коротким открытым ответом. Не раскрывай ответ в prompt. "
+                        "reference — полный правильный ответ, theory — краткое объяснение после решения.",
+                        OpenDraft, context,
+                    )
+                    background = topic["summary"]
+                else:
+                    task = await self.tutor.generate(
+                        "teacher", "Составь небольшую задачу на самостоятельное открытие. "
+                        "context даёт исходную ситуацию, нужные определения или факты; он не раскрывает шаги и ответ. "
+                        "В prompt попроси конкретный короткий открытый ответ. reference — полный эталон. "
+                        "В theory объясни идею на похожем, но другом примере для перехода к обучению с объяснениями.",
+                        DiscoveryDraft, context,
+                    )
+                    background = task.context
                 step = Step(theory=task.theory, question=Question(
                     prompt=task.prompt, kind="open", options=[], correct_id=None, reference=task.reference,
                 ))
         return new_card(step.question, "practice" if practice else "study", topic_id=topic["id"],
-                        mode="discovery" if practice else s["mode"], theory=step.theory)
+                        mode="discovery" if practice else s["mode"], theory=step.theory, context=background)
 
     async def apply(self, s: dict, a: Action) -> None:
-        if a.kind == "answer":
+        if a.kind in {"answer", "unknown"}:
             await self.answer(s, a)
+        elif a.kind == "ask":
+            await self.ask(s, a)
+        elif a.kind == "set_mode":
+            await self.set_mode(s, a)
         elif a.kind in {"choose_mode", "next"}:
             if s["phase"] not in {"plan", "learning"} or s["card"]:
                 raise LearningError("Сначала завершите текущее задание.")
@@ -256,6 +303,48 @@ class Learning:
         else:
             raise LearningError("Это действие ещё недоступно.")
 
+    async def set_mode(self, s: dict, a: Action) -> None:
+        if not a.mode:
+            raise LearningError("Выберите режим обучения.")
+        card = s["card"]
+        s["mode"] = a.mode
+        if card and card["kind"] == "study" and card["mode"] != a.mode:
+            if a.mode == "guided":
+                card["mode"] = "guided"
+            else:
+                # После объяснения предлагаем другое задание, не стирая старое из переписки.
+                s["retry"] += 1
+                s["card"] = await self.exercise(s, find_topic(s, card["topic_id"]))
+            s["feedback"] = None
+        elif not card and s["phase"] in {"plan", "learning"}:
+            await self.apply(s, a.model_copy(update={"kind": "next"}))
+
+    async def ask(self, s: dict, a: Action) -> None:
+        if not a.answer:
+            raise LearningError("Напишите вопрос для наставника.")
+        card = s.get("review_card") or s["card"]
+        if s["source"] == "demo":
+            if card and card["kind"] == "study" and card.get("mode") == "guided":
+                reply = ("Офлайн-пример не отвечает на произвольные вопросы. "
+                         "Для текущего задания опирайтесь на пример:\n\n" + card["theory"])
+            else:
+                reply = ("Офлайн-пример не отвечает на произвольные вопросы. "
+                         "Используйте варианты в карточке, «Не знаю» или подсказку, если она доступна. "
+                         "Для свободного диалога настройте провайдер и начните новый чат.")
+        else:
+            recent = [{"role": item["role"], "text": item["text"]}
+                      for item in s["transcript"][-12:] if item["kind"] == "message"]
+            result = await self.tutor.generate(
+                "teacher", "Ответь на вопрос ученика по его учебной цели. Не оценивай ответ и не меняй маршрут. "
+                "Если есть открытая карточка, не выдавай решение, объясняй на другом примере или задавай "
+                "наводящий вопрос. Разделяй пояснение и пример, если это улучшает ответ.",
+                ChatReply, {"цель": s["goal"], "активная карточка": card["question"]["prompt"] if card else None,
+                            "темы": [t["title"] for t in s["topics"]], "недавний диалог": recent,
+                            "вопрос ученика": a.answer},
+            )
+            reply = result.text
+        s["_reply"] = reply
+
     @staticmethod
     def target(s: dict, a: Action) -> dict:
         if not s["card"] or s["card"]["id"] != a.item_id:
@@ -282,7 +371,11 @@ class Learning:
 
     async def answer(self, s: dict, a: Action) -> None:
         card = self.target(s, a)
-        grade, text = await self.evaluate(s, card["question"], a)
+        unsure = a.kind == "unknown"
+        if unsure:
+            grade, text = Assessment(outcome="uncertain", feedback="Ответ пока не известен."), "Не знаю"
+        else:
+            grade, text = await self.evaluate(s, card["question"], a)
         if card["kind"] == "diagnostic":
             s["observations"].append({"question": card["question"]["prompt"], "answer": text,
                                       "outcome": grade.outcome})
@@ -300,6 +393,19 @@ class Learning:
             return
 
         topic = find_topic(s, card["topic_id"])
+        if unsure:
+            if card["mode"] == "discovery" and len(card["hints"]) < 3:
+                await self.add_hint(s, a)
+                s["feedback"] = None
+                return
+            if card["kind"] == "study" and card["mode"] == "discovery":
+                card["mode"] = s["mode"] = "guided"
+                s["feedback"] = None
+                return
+            s["feedback"] = {"tone": "neutral", "title": "Разберём этот шаг", "text": card["theory"]}
+            s["card"] = None
+            s["retry"] += 1
+            return
         if grade.outcome == "correct":
             s["feedback"] = {"tone": "success", "title": "Верно", "text": grade.feedback,
                              "theory": card["theory"] if card["mode"] == "discovery" else None}
@@ -311,6 +417,7 @@ class Learning:
                 s["phase"] = "learning" if s["current"] else "complete"
                 s["retry"] = 0
         elif grade.outcome == "uncertain":
+            card["last_attempt"] = text
             s["feedback"] = {"tone": "neutral", "title": "Уточните ответ", "text": grade.feedback}
         elif card["mode"] == "discovery":
             card["last_attempt"] = text
@@ -332,8 +439,9 @@ class Learning:
             text = demo.hint(topic["title"], level)
         else:
             result = await self.tutor.generate(
-                "practice", "Дай одну короткую подсказку указанного уровня: назови действие, "
-                "которое ученик может сам выполнить. Не вычисляй итог и не называй ответ.",
+                "practice", "Дай одну короткую подсказку без ответа. Уровень 1 — на что обратить внимание, "
+                "уровень 2 — какой метод выбрать, уровень 3 — конкретный промежуточный шаг. "
+                "Учитывай последнюю попытку и не повторяй предыдущие подсказки.",
                 Hint, {"задача": card["question"]["prompt"], "тема": topic["summary"],
                        "уровень": level, "ход мысли ученика": a.answer or card.get("last_attempt"),
                        "предыдущие подсказки": card["hints"]},
@@ -369,7 +477,7 @@ class Learning:
         if a.kind == "battle_finish":
             active["open"] = False
             if len(messages) == 1:
-                active["summary"] = "Дискуссия завершена до первого аргумента. Пока нечего оценивать."
+                active["summary"] = "Дискуссия завершена. Можно вернуться к учебному заданию."
                 return
             try:
                 topic = find_topic(s, active["topic_id"])
@@ -405,6 +513,11 @@ class Learning:
             topic["review"] = review.schedule(stage=topic["review"]["stage"])
             s["review_card"] = None
             s["review_feedback"] = {"title": "Отложено", "text": "Карточка будет доступна через сутки.", "tone": "neutral"}
+            return
+        if a.kind == "review_unknown":
+            topic["review"] = review.after_answer(topic["review"], False)
+            s["review_card"] = None
+            s["review_feedback"] = {"title": "Разбор повторения", "text": topic["material"]["theory"], "tone": "neutral"}
             return
         grade, _ = await self.evaluate(s, card["question"], a)
         correct = grade.outcome == "correct"

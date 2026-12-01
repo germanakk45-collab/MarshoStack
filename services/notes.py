@@ -19,3 +19,24 @@ def markdown(lesson: dict) -> str:
         if dependencies:
             lines += ["Связанные темы: " + ", ".join(dependencies) + ".", ""]
     return "\n".join(lines)
+
+
+def transcript_markdown(lesson: dict) -> str:
+    lines = ["# " + plain(lesson["title"]), ""]
+    for event in lesson["transcript"]:
+        if event["kind"] == "message":
+            label = "Вы" if event["role"] == "learner" else event.get("title") or "MarshoStack"
+            lines += ["## " + plain(label), "", plain(event["text"]), ""]
+        elif event["kind"] == "plan":
+            lines += ["## Учебный маршрут", "", plain(event["assessment"]), ""]
+            lines.extend(f"{i}. {plain(t['title'])}: {plain(t['summary'])}" for i, t in enumerate(event["topics"], 1))
+            lines.append("")
+        elif event["kind"] == "card":
+            card = event["card"]
+            lines += ["## Задание", ""]
+            for key in ("context", "theory", "prompt"):
+                if card[key]:
+                    lines += [plain(card[key]), ""]
+            lines.extend("- " + plain(option["text"]) for option in card["options"])
+            lines.append("")
+    return "\n".join(lines)

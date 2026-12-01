@@ -1,49 +1,87 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="MarshoStack — учебная студия с личным маршрутом, практикой и дискуссиями.">
-  <meta name="theme-color" content="#f7f7f2">
-  <title>MarshoStack — учебная студия</title>
+  <meta name="robots" content="noindex">
+  <meta name="description" content="Персональный учебный маршрут, практика и обратная связь в одном чате.">
+  <title>MarshoStack · Учебный чат</title>
   <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css">
   <script type="module" src="/static/app.js"></script>
 </head>
 <body>
-  <a class="skip" href="#workspace">К содержанию</a>
+  <a class="skip" href="#workspace">Перейти к чату</a>
   <div class="shell">
-    <aside class="rail" aria-label="Боковая панель">
-      <a class="brand" href="/" aria-label="MarshoStack — главная">
-        <img src="/static/mark.svg" alt="" width="40" height="40">
-        <span>MarshoStack<small>Учебная студия</small></span>
-      </a>
-      <nav class="navigation" aria-label="Разделы">
-        <p class="nav-caption">Пространство</p>
-        <button type="button" class="nav-link" data-view="home" aria-current="page"><span class="nav-icon">⌂</span> Главная</button>
-        <button type="button" class="nav-link" data-view="studio"><span class="nav-icon">▤</span> Learning Studio</button>
-        <button type="button" class="nav-link" data-view="map"><span class="nav-icon">◇</span> SkillMap</button>
-        <button type="button" class="nav-link" data-view="battle"><span class="nav-icon">⇄</span> Knowledge Battle</button>
-        <button type="button" class="nav-link" data-view="review"><span class="nav-icon">↻</span> Повторение</button>
-      </nav>
-      <div class="rail-footer">
-        <button class="nav-link theme" type="button" id="theme" aria-pressed="false"><span class="nav-icon">◑</span> <span id="theme-label">Тёмная тема</span></button>
-        <a href="/notice">На основе LearnHarness</a>
-        <a href="https://github.com/germanakk45-collab/MarshoStack/tree/feature/python-mvp" target="_blank" rel="noopener noreferrer">Исходный код · AGPL 3.0 ↗</a>
+    <aside id="sidebar" class="sidebar" aria-label="Учебные чаты">
+      <div class="brand">
+        <img src="/static/mark.svg" width="32" height="32" alt="">
+        <div><strong>MarshoStack</strong><span>Учебная студия</span></div>
+        <button id="close-sidebar" class="icon-btn mobile-only" type="button" aria-label="Закрыть список чатов" data-icon="close"></button>
+      </div>
+      <div class="sidebar-tools">
+        <button id="new-chat" class="sidebar-button new-chat" type="button"><span data-icon="compose"></span>Новый чат</button>
+        <button id="search-chats" class="sidebar-button" type="button"><span data-icon="search"></span>Поиск по чатам</button>
+      </div>
+      <section class="history-section" aria-labelledby="history-heading">
+        <h2 id="history-heading" class="caption-4">Ваши чаты</h2>
+        <nav id="history" class="history" aria-label="История"></nav>
+      </section>
+      <div class="sidebar-bottom">
+        <button id="settings" class="sidebar-button" type="button"><span data-icon="settings"></span>Настройки</button>
+        <div class="about caption-5"><a href="/notice" target="_blank" rel="noopener">На основе LearnHarness</a></div>
       </div>
     </aside>
-    <div class="body">
-      <header class="top">
-        <span class="trail" id="trail">Обзор</span>
-        <span class="connection" id="connection"><i></i> Проверяем подключение</span>
+    <button id="sidebar-shade" class="sidebar-shade" type="button" aria-label="Закрыть список чатов" hidden></button>
+    <main id="workspace" class="workspace" tabindex="-1">
+      <header class="topbar">
+        <button id="open-sidebar" class="icon-btn mobile-only" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Открыть список чатов" data-icon="sidebar"></button>
+        <div class="chat-heading">
+          <div class="caption-4 top-kicker">Учебный чат</div>
+          <div id="chat-title" class="title-3">Новый чат</div>
+        </div>
+        <button id="open-map" class="quiet map-button" type="button" hidden><span data-icon="map"></span>SkillMap</button>
       </header>
-      <main id="workspace" tabindex="-1">
-        <p id="status" role="status" aria-live="polite"></p>
-        <div id="screen"><p class="loading">Загружаем учебную студию…</p></div>
-        <noscript>Для работы учебной студии включите JavaScript.</noscript>
-      </main>
-      <footer class="mobile-footer"><a href="/notice">LearnHarness · AGPL 3.0</a><a href="https://github.com/germanakk45-collab/MarshoStack/tree/feature/python-mvp">Исходный код ↗</a></footer>
-    </div>
+      <div class="studio" id="studio" data-view="empty">
+        <section class="welcome measure" id="welcome" aria-labelledby="welcome-title">
+          <h1 id="welcome-title" class="heading-4" tabindex="-1">Чему хотите научиться?</h1>
+          <p>Напишите цель. Подберём маршрут и начнём с короткой диагностики.</p>
+        </section>
+        <div class="scroller" id="scroller" tabindex="0" role="region" aria-label="Переписка">
+          <div id="transcript" class="transcript measure"></div>
+        </div>
+        <footer class="dock measure">
+          <div id="notice" class="notice body-6" hidden></div>
+          <div id="announcement" class="sr-only" role="status"></div>
+          <form id="composer" class="composer">
+            <label for="message" class="sr-only">Сообщение в учебный чат</label>
+            <textarea id="message" rows="1" maxlength="1400" placeholder="Например, разобраться в рекурсии" aria-controls="command-list" aria-autocomplete="list" aria-describedby="composer-help"></textarea>
+            <div class="composer-tools">
+              <button id="slash" class="icon-btn slash-btn" type="button" aria-label="Команды чата" aria-expanded="false" aria-controls="command-list">/</button>
+              <button id="ask-toggle" class="quiet ask-toggle" type="button" aria-pressed="false" hidden>Спросить наставника</button>
+              <span id="composer-help" class="caption-5 composer-help"></span>
+              <button id="send" class="send" type="submit" aria-label="Отправить" data-icon="up" disabled></button>
+            </div>
+            <div id="command-popup" class="command-popup" hidden>
+              <div class="command-heading caption-4">Команды чата <kbd>Esc</kbd></div>
+              <div id="command-list" role="listbox" aria-label="Команды чата"></div>
+            </div>
+          </form>
+          <div id="quick-start" class="quick-start">
+            <button id="demo" class="quiet" type="button"><span data-icon="flask"></span>Офлайн пример: дроби</button>
+            <button id="connect" class="quiet" type="button" hidden><span data-icon="settings"></span>Подключить модель</button>
+          </div>
+          <div id="context-line" class="context-line caption-5"></div>
+        </footer>
+      </div>
+    </main>
   </div>
+  <dialog id="panel" class="panel" aria-labelledby="panel-title">
+    <header class="panel-header">
+      <h2 id="panel-title" class="heading-6" tabindex="-1"></h2>
+      <form method="dialog"><button class="icon-btn" type="submit" aria-label="Закрыть" data-icon="close"></button></form>
+    </header>
+    <div id="panel-body" class="panel-body"></div>
+  </dialog>
 </body>
 </html>

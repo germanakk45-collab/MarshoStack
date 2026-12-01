@@ -11,6 +11,10 @@ MarshoStack — самостоятельный демонстрационный 
 | `prompts/teacher.md` | `src/agent/prompts/teacher/{05-method,10-planning,20-teaching,28-predictions,30-question-principles}.md`, `src/agent/prompts/shared/{15-accuracy,20-question-tools}.md` |
 | `prompts/practice.md` | `src/agent/prompts/practice/{00-base,10-doctrine}.md` |
 | `services/learning.py` | Новая Python-реализация правил `docs/teaching-methodology.md`, `src/core/question-core.ts` и `src/agent/tools/{plan,probe,practice}.ts` |
+| `static/`, ветка `feature/chat-workspace` | Самостоятельная реализация чата; `components/chat.tsx`, `components/sidebar.tsx` и `components/plan-block.tsx` LearnHarness использованы как ориентир для структуры |
+
+Локальные ресурсы интерфейса: [Phosphor Icons](https://github.com/phosphor-icons/core) ([MIT](static/icons/LICENSE))
+и [Manrope](https://github.com/google/fonts/tree/main/ofl/manrope) ([SIL Open Font License 1.1](static/fonts/LICENSE)).
 
 Текст лицензии сохранён в [`LICENSE`](LICENSE). Исходный LearnHarness со своей историей
 сохранён в ветке `feature/marshostack`; исходный код Python-версии — в `feature/python-mvp`.

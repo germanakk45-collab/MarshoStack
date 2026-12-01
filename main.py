@@ -31,18 +31,19 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
 
     @app.middleware("http")
     async def browser_boundary(request: Request, call_next):
-        if request.method == "POST" and request.url.path.startswith("/api/"):
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
             origin = request.headers.get("origin")
             if (origin is not None and origin != f"{request.url.scheme}://{request.headers.get('host')}"
                 or request.headers.get("sec-fetch-site") not in {None, "same-origin"}):
                 return JSONResponse({"detail": "Запрос с другого сайта отклонён."}, status_code=403)
-            if request.headers.get("content-type", "").split(";")[0] != "application/json":
-                return JSONResponse({"detail": "Ожидается JSON."}, status_code=415)
-            length = request.headers.get("content-length", "")
-            if not length.isascii() or not length.isdigit():
-                return JSONResponse({"detail": "Не указана длина запроса."}, status_code=411)
-            if len(length) > 5 or int(length) > 8192 or len(await request.body()) > 8192:
-                return JSONResponse({"detail": "Запрос слишком длинный."}, status_code=413)
+            if request.method != "DELETE":
+                if request.headers.get("content-type", "").split(";")[0] != "application/json":
+                    return JSONResponse({"detail": "Ожидается JSON."}, status_code=415)
+                length = request.headers.get("content-length", "")
+                if not length.isascii() or not length.isdigit():
+                    return JSONResponse({"detail": "Не указана длина запроса."}, status_code=411)
+                if len(length) > 5 or int(length) > 8192 or len(await request.body()) > 8192:
+                    return JSONResponse({"detail": "Запрос слишком длинный."}, status_code=413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -60,6 +61,10 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
     @app.exception_handler(ProviderError)
     async def provider_error(_request, error):
         return JSONResponse({"detail": str(error)}, status_code=503)
+
+    @app.get("/license", include_in_schema=False)
+    def license_text():
+        return FileResponse(ROOT / "LICENSE", media_type="text/plain")
 
     @app.get("/", include_in_schema=False)
     def home():

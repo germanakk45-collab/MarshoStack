@@ -1,12 +1,12 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 
-from schemas import Action, StartLesson
+from schemas import Action, ProviderSettings, RenameChat, StartLesson
 from services import demo
-from services.learning import LearningError
-from services.notes import markdown
+from services.learning import Learning, LearningError
+from services.notes import markdown, transcript_markdown
 
 router = APIRouter(prefix="/api")
 
@@ -17,8 +17,26 @@ def status(request: Request):
 
 
 @router.get("/lessons")
-def list_lessons(request: Request):
-    return request.app.state.learning.list()
+def list_lessons(request: Request, q: str = Query(default="", max_length=180)):
+    return request.app.state.learning.list(q)
+
+
+@router.get("/settings")
+def settings(request: Request):
+    return request.app.state.learning.tutor.metadata()
+
+
+@router.put("/settings")
+async def update_settings(request: Request):
+    # Не возвращаем введённый секрет даже при ошибке валидации.
+    try:
+        data = ProviderSettings.model_validate(await request.json())
+    except ValueError:
+        raise LearningError("Проверьте адрес, имя модели и длину ключа.", 422) from None
+    learning = request.app.state.learning
+    tutor = learning.tutor.configured(data)
+    request.app.state.learning = Learning(learning.db, tutor)
+    return tutor.metadata()
 
 
 @router.post("/lessons", status_code=201)
@@ -31,6 +49,17 @@ def get_lesson(lesson_id: UUID, request: Request):
     return request.app.state.learning.get(str(lesson_id))
 
 
+@router.patch("/lessons/{lesson_id}")
+def rename_chat(lesson_id: UUID, data: RenameChat, request: Request):
+    return request.app.state.learning.rename(str(lesson_id), data.title)
+
+
+@router.delete("/lessons/{lesson_id}", status_code=204)
+def delete_chat(lesson_id: UUID, request: Request):
+    request.app.state.learning.delete(str(lesson_id))
+    return Response(status_code=204)
+
+
 @router.get("/lessons/{lesson_id}/notes.md")
 def download_notes(lesson_id: UUID, request: Request):
     lesson = request.app.state.learning.get(str(lesson_id))
@@ -38,6 +67,13 @@ def download_notes(lesson_id: UUID, request: Request):
         raise LearningError("Конспект появится после освоения темы.", 404)
     return PlainTextResponse(markdown(lesson), media_type="text/markdown",
                              headers={"Content-Disposition": 'attachment; filename="marshostack-notes.md"'})
+
+
+@router.get("/lessons/{lesson_id}/chat.md")
+def download_chat(lesson_id: UUID, request: Request):
+    lesson = request.app.state.learning.get(str(lesson_id))
+    return PlainTextResponse(transcript_markdown(lesson), media_type="text/markdown",
+                             headers={"Content-Disposition": 'attachment; filename="marshostack-chat.md"'})
 
 
 @router.post("/lessons/{lesson_id}/actions")

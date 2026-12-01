@@ -17,6 +17,18 @@ class StrictModel(BaseModel):
 class StartLesson(StrictModel):
     goal: Short
     source: Source
+    mode: Mode | None = None
+
+
+class RenameChat(StrictModel):
+    title: Short
+
+
+class ProviderSettings(StrictModel):
+    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
+    model: Annotated[str, StringConstraints(strip_whitespace=True, max_length=180)]
+    key: Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)] = ""
+    clear_key: bool = False
 
 
 class Action(StrictModel):
@@ -25,6 +37,7 @@ class Action(StrictModel):
     kind: Literal[
         "answer", "choose_mode", "next", "hint", "show_theory", "practice", "battle_start",
         "battle_reply", "battle_finish", "review_start", "review_answer", "review_later",
+        "set_mode", "ask", "unknown", "review_unknown",
     ]
     item_id: str | None = Field(default=None, max_length=40)
     topic_id: str | None = Field(default=None, max_length=24)
@@ -89,6 +102,14 @@ class OpenDraft(StrictModel):
     theory: Text
     prompt: Text
     reference: Text
+
+
+class DiscoveryDraft(OpenDraft):
+    context: Text
+
+
+class ChatReply(StrictModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3600)]
 
 
 class TopicPlan(StrictModel):

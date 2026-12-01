@@ -1,5 +1,6 @@
 import asyncio
 from copy import deepcopy
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -8,7 +9,7 @@ from sqlalchemy.orm import Session
 from database import Database
 from models import Lesson, Turn
 from schemas import Action, Assessment, Hint, Plan, Question, StartLesson, Step
-from services import battle, demo
+from services import battle, demo, review
 from services.llm import ProviderError, Tutor
 
 
@@ -29,24 +30,32 @@ def find_topic(state: dict, topic_id: str | None) -> dict:
     raise LearningError("Тема не найдена.", 404)
 
 
+def visible_card(card: dict | None) -> dict | None:
+    if not card:
+        return None
+    question = card["question"]
+    return {
+        "id": card["id"], "kind": card["kind"], "answer_kind": question["kind"],
+        "prompt": question["prompt"], "options": question["options"],
+        "hints": card["hints"], "topic_id": card.get("topic_id"),
+        "theory": card.get("theory") if card.get("mode") == "guided" else None,
+    }
+
+
 def public_lesson(lesson: Lesson) -> dict:
     s = lesson.state
-    card = s["card"]
-    visible = None
-    if card:
-        question = card["question"]
-        visible = {
-            "id": card["id"], "kind": card["kind"], "answer_kind": question["kind"],
-            "prompt": question["prompt"], "options": question["options"],
-            "hints": card["hints"], "topic_id": card.get("topic_id"),
-            "theory": card.get("theory") if card.get("mode") == "guided" else None,
-        }
+    scheduled = [t for t in s["topics"] if t.get("review")]
     return {
         "id": lesson.id, "revision": lesson.revision, "busy": lesson.active_request is not None,
         "goal": s["goal"], "source": s["source"], "phase": s["phase"], "mode": s["mode"],
         "assessment": s["assessment"], "diagnostic_step": len(s["observations"]) + 1,
-        "current": s["current"], "card": visible, "feedback": s["feedback"],
+        "current": s["current"], "card": visible_card(s["card"]), "feedback": s["feedback"],
         "battle": s.get("battle"),
+        "review": {
+            "card": visible_card(s.get("review_card")), "feedback": s.get("review_feedback"),
+            "due": [t["id"] for t in scheduled if review.available(t["review"])],
+            "next_due": min((t["review"]["due"] for t in scheduled), default=None),
+        },
         "topics": [
             {"id": t["id"], "title": t["title"], "summary": t["summary"], "requires": t["requires"],
              "status": "mastered" if t["material"] else "active" if t["id"] == s["current"] else "unseen",
@@ -70,7 +79,7 @@ class Learning:
 
     def list(self) -> list[dict]:
         with Session(self.db.engine) as session:
-            lessons = session.scalars(select(Lesson).order_by(Lesson.id).limit(30))
+            lessons = session.scalars(select(Lesson).order_by(Lesson.state["created"].as_float().desc()).limit(30))
             return [{"id": row.id, "goal": row.state["goal"], "source": row.state["source"]}
                     for row in lessons]
 
@@ -79,7 +88,7 @@ class Learning:
             "goal": demo.GOAL if data.source == "demo" else data.goal, "source": data.source,
             "phase": "diagnosis", "mode": None, "topics": [], "current": None,
             "assessment": None, "observations": [], "card": None, "feedback": None,
-            "retry": 0,
+            "retry": 0, "created": datetime.now(timezone.utc).timestamp(),
         }
         state["card"] = new_card(await self.diagnostic(state), "diagnostic")
         with self.db.write() as session:
@@ -196,6 +205,8 @@ class Learning:
             await self.add_hint(s, a)
         elif a.kind.startswith("battle_"):
             await self.battle_action(s, a)
+        elif a.kind.startswith("review_"):
+            await self.review_action(s, a)
         else:
             raise LearningError("Это действие ещё недоступно.")
 
@@ -249,12 +260,14 @@ class Learning:
             s["card"] = None
             if card["kind"] == "study":
                 topic["material"] = {"theory": card["theory"], "question": card["question"]}
+                topic["review"] = review.schedule()
                 s["current"] = next((t["id"] for t in s["topics"] if not t["material"]), None)
                 s["phase"] = "learning" if s["current"] else "complete"
                 s["retry"] = 0
         elif grade.outcome == "uncertain":
             s["feedback"] = {"tone": "neutral", "title": "Уточните ответ", "text": grade.feedback}
         elif card["mode"] == "discovery":
+            card["last_attempt"] = text
             s["feedback"] = {"tone": "neutral", "title": "Ещё одна попытка",
                              "text": "Этот вариант не подходит. Попробуйте другой ход или возьмите подсказку."
                              if card["question"]["kind"] == "choice" else grade.feedback}
@@ -275,7 +288,8 @@ class Learning:
             result = await self.tutor.generate(
                 "practice", "Дай ровно одну короткую подсказку указанного уровня, без готового ответа.",
                 Hint, {"задача": card["question"]["prompt"], "тема": topic["summary"],
-                       "уровень": level, "ход мысли ученика": a.answer, "предыдущие": card["hints"]},
+                       "уровень": level, "ход мысли ученика": a.answer or card.get("last_attempt"),
+                       "предыдущие подсказки": card["hints"]},
             )
             text = result.text
         card["hints"].append(text)
@@ -316,3 +330,31 @@ class Learning:
         messages.append({"role": "learner", "text": a.answer})
         reply = await battle.respond(self.tutor, s["source"], topic, messages, False)
         messages.append({"role": "tutor", "text": reply})
+
+    async def review_action(self, s: dict, a: Action) -> None:
+        card = s.get("review_card")
+        if a.kind == "review_start":
+            if card:
+                raise LearningError("Сначала завершите открытое повторение.")
+            topic = find_topic(s, a.topic_id)
+            if not topic.get("review") or not review.available(topic["review"]):
+                raise LearningError("Срок повторения ещё не подошёл.")
+            s["review_card"] = new_card(Question.model_validate(topic["material"]["question"]),
+                                        "review", topic_id=topic["id"])
+            s["review_feedback"] = None
+            return
+        if not card or card["id"] != a.item_id:
+            raise LearningError("Карточка повторения уже изменилась.", 409)
+        topic = find_topic(s, card["topic_id"])
+        if a.kind == "review_later":
+            topic["review"] = review.schedule(stage=topic["review"]["stage"])
+            s["review_card"] = None
+            s["review_feedback"] = {"title": "Отложено", "text": "Карточка будет доступна через сутки.", "tone": "neutral"}
+            return
+        grade, _ = await self.evaluate(s, card["question"], a)
+        correct = grade.outcome == "correct"
+        s["review_feedback"] = {"title": "Верно" if correct else "Разбор ответа",
+                                "text": grade.feedback, "tone": "success" if correct else "neutral"}
+        if grade.outcome != "uncertain":
+            topic["review"] = review.after_answer(topic["review"], correct)
+            s["review_card"] = None

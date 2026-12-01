@@ -1,11 +1,13 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from main import create_app
+from services.review import after_answer, available, schedule
 
 
 class LearningFlow(unittest.TestCase):
@@ -94,6 +96,27 @@ class LearningFlow(unittest.TestCase):
         self.assertFalse(self.state["battle"]["open"])
         self.assertTrue(self.state["battle"]["summary"])
         self.assertEqual(self.state["topics"], before)
+
+    def test_notes_and_review_use_only_mastered_topics(self):
+        self.route()
+        url = f"/api/lessons/{self.state['id']}/notes.md"
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.send("choose_mode", mode="guided")
+        self.send("answer", option_id="b")
+        notes = self.client.get(url)
+        self.assertEqual(notes.status_code, 200)
+        self.assertIn("## Общий знаменатель", notes.text)
+        self.assertNotIn("## Сложение дробей", notes.text)
+        self.assertNotIn("correct_id", notes.text)
+        self.assertTrue(self.state["review"]["next_due"])
+        self.assertEqual(self.state["review"]["due"], [])
+        now = datetime.now(timezone.utc)
+        first = schedule(now=now)
+        self.assertTrue(available(first, now + timedelta(days=1)))
+        good = after_answer(first, correct=True, now=now)
+        bad = after_answer(good, correct=False, now=now)
+        self.assertEqual(datetime.fromisoformat(good["due"]) - now, timedelta(days=3))
+        self.assertEqual(datetime.fromisoformat(bad["due"]) - now, timedelta(hours=12))
 
     def test_request_replay_and_browser_boundary(self):
         self.start()

@@ -1,7 +1,7 @@
 const screen = document.querySelector("#screen");
 const workspace = document.querySelector("#workspace");
 const status = document.querySelector("#status");
-const viewLabels = { home: "Обзор", studio: "Learning Studio", map: "SkillMap", battle: "Knowledge Battle" };
+const viewLabels = { home: "Обзор", studio: "Learning Studio", map: "SkillMap", battle: "Knowledge Battle", review: "Повторение" };
 const topicLabels = { unseen: "Не изучено", active: "В процессе", mastered: "Освоено" };
 const modeLabels = { guided: "Guided Learning", discovery: "Discovery Mode" };
 const demoLabel = "Офлайн-пример · без ИИ";
@@ -123,6 +123,13 @@ function action(kind, fields = {}, control, successView) {
 
 function go(next, focus = true) {
   if (busy) return;
+  if (next === "review" && lesson) {
+    working("Проверяем сроки повторений…", async () => {
+      lesson = await api(`/api/lessons/${lesson.id}`);
+      view = next;
+    }).then(() => { if (focus) workspace.focus(); });
+    return;
+  }
   view = next;
   alert();
   render();
@@ -263,8 +270,10 @@ function renderCard(card) {
   const box = panel("");
   const topic = lesson.topics.find(t => t.id === card.topic_id);
   const diagnostic = card.kind === "diagnostic";
+  const reviewing = card.kind === "review";
   box.append(el("p", "eyebrow", diagnostic ? `Диагностика · ${lesson.diagnostic_step} из 2` :
-    card.kind === "practice" ? "Самостоятельная практика" : card.theory ? "Шаг урока" : "Самостоятельное исследование"));
+    reviewing ? "Повторение" : card.kind === "practice" ? "Самостоятельная практика" :
+      card.theory ? "Шаг урока" : "Самостоятельное исследование"));
   box.append(el("h2", "", diagnostic ? "Найдём точку старта" : topic?.title || "Учебный шаг"));
   if (card.theory) {
     const theory = el("div", "theory");
@@ -298,7 +307,9 @@ function renderCard(card) {
   const submit = button(diagnostic ? "Ответить →" : "Проверить ответ →", null, true);
   submit.type = "submit";
   controls.append(submit);
-  if (!card.theory && !diagnostic && card.hints.length < 3) {
+  if (reviewing) {
+    controls.append(button("Отложить", event => action("review_later", { item_id: card.id }, event.currentTarget)));
+  } else if (!card.theory && !diagnostic && card.hints.length < 3) {
     controls.append(button("Взять подсказку", event => {
       const draft = openInput?.value;
       action("hint", { item_id: card.id, answer: draft || "" }, event.currentTarget).then(() => {
@@ -311,7 +322,7 @@ function renderCard(card) {
   form.addEventListener("submit", event => {
     event.preventDefault();
     const fields = card.answer_kind === "choice" ? { option_id: new FormData(form).get("option") } : { answer: openInput.value };
-    action("answer", { item_id: card.id, ...fields }, submit);
+    action(reviewing ? "review_answer" : "answer", { item_id: card.id, ...fields }, submit);
   });
   box.append(form);
   if (card.hints.length) {
@@ -414,6 +425,35 @@ function map() {
     list.append(block);
   });
   root.append(list);
+  if (lesson.topics.some(t => t.material)) {
+    const actions = el("div", "actions");
+    const download = el("a", "button", "Скачать конспект · Markdown");
+    download.href = `/api/lessons/${lesson.id}/notes.md`;
+    actions.append(download);
+    root.append(actions);
+  }
+  return root;
+}
+
+function review() {
+  if (!lesson) return empty("Повторение", "После освоения первой темы здесь появятся короткие задания.");
+  const root = el("div", "stack");
+  root.append(sectionHead("Memory Engine", "Проверьте, что осталось в памяти", "Повторение не меняет отметки на карте и не прерывает урок."));
+  const data = lesson.review;
+  if (data.feedback) root.append(panel(data.feedback.title, data.feedback.text, `feedback ${data.feedback.tone}`));
+  if (data.card) root.append(renderCard(data.card));
+  else if (data.due.length) {
+    const box = panel("Пора повторить", "Выберите одну из тем и ответьте на короткий вопрос.");
+    const controls = el("div", "actions");
+    lesson.topics.filter(t => data.due.includes(t.id)).forEach(t => controls.append(
+      button(t.title, event => action("review_start", { topic_id: t.id }, event.currentTarget))));
+    box.append(controls);
+    root.append(box);
+  } else {
+    root.append(panel(data.next_due ? "Сегодня всё готово" : "Пока нет освоенных тем", data.next_due
+      ? "Когда подойдёт срок, здесь появятся карточки. Сейчас можно продолжить урок."
+      : "Первое повторение появится после успешной проверки темы."));
+  }
   return root;
 }
 
@@ -482,7 +522,7 @@ function render() {
     if (control.dataset.view === view) control.setAttribute("aria-current", "page");
     else control.removeAttribute("aria-current");
   });
-  screen.replaceChildren({ home, studio, map, battle }[view]());
+  screen.replaceChildren({ home, studio, map, battle, review }[view]());
 }
 
 async function init() {

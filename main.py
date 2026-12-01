@@ -26,7 +26,7 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
         finally:
             db.engine.dispose()
 
-    app = FastAPI(title="MarshoStack", lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(title="MarshoStack", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
     @app.middleware("http")
@@ -38,7 +38,10 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
                 return JSONResponse({"detail": "Запрос с другого сайта отклонён."}, status_code=403)
             if request.headers.get("content-type", "").split(";")[0] != "application/json":
                 return JSONResponse({"detail": "Ожидается JSON."}, status_code=415)
-            if len(await request.body()) > 8192:
+            length = request.headers.get("content-length", "")
+            if not length.isascii() or not length.isdigit():
+                return JSONResponse({"detail": "Не указана длина запроса."}, status_code=411)
+            if len(length) > 5 or int(length) > 8192 or len(await request.body()) > 8192:
                 return JSONResponse({"detail": "Запрос слишком длинный."}, status_code=413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"

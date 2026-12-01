@@ -1,9 +1,12 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Request
+from fastapi.responses import PlainTextResponse
 
 from schemas import Action, StartLesson
 from services import demo
+from services.learning import LearningError
+from services.notes import markdown
 
 router = APIRouter(prefix="/api")
 
@@ -26,6 +29,15 @@ async def start_lesson(data: StartLesson, request: Request):
 @router.get("/lessons/{lesson_id}")
 def get_lesson(lesson_id: UUID, request: Request):
     return request.app.state.learning.get(str(lesson_id))
+
+
+@router.get("/lessons/{lesson_id}/notes.md")
+def download_notes(lesson_id: UUID, request: Request):
+    lesson = request.app.state.learning.get(str(lesson_id))
+    if not any(topic["material"] for topic in lesson["topics"]):
+        raise LearningError("Конспект появится после освоения темы.", 404)
+    return PlainTextResponse(markdown(lesson), media_type="text/markdown",
+                             headers={"Content-Disposition": 'attachment; filename="marshostack-notes.md"'})
 
 
 @router.post("/lessons/{lesson_id}/actions")

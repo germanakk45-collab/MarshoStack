@@ -31,6 +31,7 @@ class Action(StrictModel):
     option_id: Literal["a", "b", "c"] | None = None
     answer: AnswerText = ""
     mode: Mode | None = None
+    use_live: bool = False
 
 
 class Choice(StrictModel):
@@ -63,6 +64,33 @@ class Step(StrictModel):
     question: Question
 
 
+class ChoiceDraft(StrictModel):
+    prompt: Text
+    correct_answer: Short
+    distractor_one: Short
+    distractor_two: Short
+    explanation: Text
+
+    def question(self) -> Question:
+        return Question(
+            prompt=self.prompt, kind="choice", correct_id="a", reference=self.explanation,
+            options=[
+                Choice(id="a", text=self.correct_answer), Choice(id="b", text=self.distractor_one),
+                Choice(id="c", text=self.distractor_two),
+            ],
+        )
+
+
+class GuidedDraft(ChoiceDraft):
+    theory: Text
+
+
+class OpenDraft(StrictModel):
+    theory: Text
+    prompt: Text
+    reference: Text
+
+
 class TopicPlan(StrictModel):
     title: Short
     summary: Short
@@ -85,6 +113,22 @@ class Plan(StrictModel):
             ):
                 raise ValueError("Prerequisites must be distinct earlier topic numbers")
         return self
+
+
+class RouteDraft(StrictModel):
+    assessment: Short
+    first_title: Short
+    first_summary: Short
+    second_title: Short
+    second_summary: Short
+    second_requires_first: bool
+
+    def plan(self) -> Plan:
+        return Plan(assessment=self.assessment, topics=[
+            TopicPlan(title=self.first_title, summary=self.first_summary, requires=[]),
+            TopicPlan(title=self.second_title, summary=self.second_summary,
+                      requires=[1] if self.second_requires_first else []),
+        ])
 
 
 class Assessment(StrictModel):

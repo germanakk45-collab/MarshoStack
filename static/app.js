@@ -462,10 +462,12 @@ function review() {
 function battle() {
   if (!lesson) return empty("Knowledge Battle", "Дискуссия открывается, когда есть изученная тема.");
   const root = el("div");
-  root.append(sectionHead("Knowledge Battle", "Проверьте силу аргумента", lesson.source === "demo" ?
-    `${demoLabel}. Реплики в этом режиме сценарные.` : "Защитите свою позицию, разберите возражение или поправьте ИИ."));
   const mastered = lesson.topics.filter(t => t.status === "mastered");
   const talk = lesson.battle;
+  const liveTalk = (talk?.source || lesson.source) === "live";
+  root.append(sectionHead("Knowledge Battle", "Проверьте силу аргумента", liveTalk
+    ? `Защитите свою позицию, разберите возражение или поправьте ИИ.${lesson.source === "demo" ? " Учебный материал взят из готового примера, но реплики генерирует модель." : ""}`
+    : `${demoLabel}. Если выбрать офлайн-дискуссию, реплики будут сценарными.`));
   if (!mastered.length) {
     const box = panel("Сначала освойте тему", "Закончите проверку в Learning Studio. После этого тема появится здесь.");
     box.append(button("Вернуться к уроку", () => go("studio"), true));
@@ -479,7 +481,7 @@ function battle() {
     transcript.setAttribute("aria-label", "Реплики дискуссии");
     talk.messages.forEach(m => {
       const card = el("article", `message ${m.role}`);
-      card.append(el("strong", "", m.role === "learner" ? "Ваш довод" : lesson.source === "demo" ? "Офлайн-собеседник" : "ИИ-собеседник"),
+      card.append(el("strong", "", m.role === "learner" ? "Ваш довод" : liveTalk ? "ИИ-собеседник" : "Офлайн-собеседник"),
         el("p", "prose", m.text));
       transcript.append(card);
     });
@@ -510,7 +512,11 @@ function battle() {
   if (!talk?.open) {
     const chooser = panel("Выберите изученную тему", "Приложение предложит вопрос, если по теме есть что аргументированно обсудить.");
     const options = el("div", "actions");
-    mastered.forEach(t => options.append(button(t.title, event => action("battle_start", { topic_id: t.id }, event.currentTarget))));
+    mastered.forEach(t => {
+      options.append(button(t.title, event => action("battle_start", { topic_id: t.id }, event.currentTarget)));
+      if (lesson.source === "demo" && config.live_available)
+        options.append(button(`${t.title} · с ИИ`, event => action("battle_start", { topic_id: t.id, use_live: true }, event.currentTarget)));
+    });
     chooser.append(options);
     stack.append(chooser);
   }

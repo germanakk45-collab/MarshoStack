@@ -1,14 +1,18 @@
 import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
+from secrets import SystemRandom
 from uuid import uuid4
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from database import Database
 from models import Lesson, Turn
-from schemas import Action, Assessment, Hint, Plan, Question, StartLesson, Step
+from schemas import (
+    Action, Assessment, ChoiceDraft, GuidedDraft, Hint, OpenDraft, Plan, Question, RouteDraft, StartLesson, Step,
+)
 from services import battle, demo, review
 from services.llm import ProviderError, Tutor
 
@@ -21,6 +25,15 @@ class LearningError(RuntimeError):
 
 def new_card(question: Question, kind: str, **fields) -> dict:
     return {"id": str(uuid4()), "kind": kind, "question": question.model_dump(), "hints": [], **fields}
+
+
+def live_choice(draft: ChoiceDraft) -> Question:
+    try:
+        question = draft.question()
+    except ValidationError as error:
+        raise ProviderError("Модель предложила одинаковые варианты ответа. Попробуйте ещё раз.") from error
+    SystemRandom().shuffle(question.options)
+    return question
 
 
 def find_topic(state: dict, topic_id: str | None) -> dict:
@@ -141,37 +154,54 @@ class Learning:
         answers = s["observations"]
         if s["source"] == "demo":
             return Question.model_validate(demo.diagnostic(len(answers), answers))
-        return await self.tutor.generate(
-            "probe", "Создай один короткий диагностический вопрос с выбором из 3 вариантов (kind=choice). "
-            "В reference объясни правильный ответ. Если есть предыдущий ответ, не повторяй вопрос.",
-            Question, {"цель": s["goal"], "предыдущие ответы": answers},
+        draft = await self.tutor.generate(
+            "probe", "Задай один конкретный диагностический вопрос по цели. Используй небольшие числа "
+            "или простой случай, если уместно. correct_answer — единственный верный ответ; "
+            "distractor_one и distractor_two — разные неверные ответы. Не повторяй предыдущий вопрос.",
+            ChoiceDraft, {"цель": s["goal"], "предыдущие ответы": answers},
         )
+        return live_choice(draft)
 
     async def make_plan(self, s: dict) -> Plan:
         if s["source"] == "demo":
             return Plan.model_validate(demo.plan(s["observations"]))
-        return await self.tutor.generate(
-            "teacher", "Составь 2–4 упорядоченные темы по диагностике. assessment — короткое наблюдение. "
-            "requires — номера тем начиная с 1, только строго предшествующие; у первой темы [].",
-            Plan, {"цель": s["goal"], "ответы": s["observations"]},
+        draft = await self.tutor.generate(
+            "teacher", "Составь две разные учебные темы по ответам ученика. Первая — одна недостающая "
+            "идея, вторая — её применение к цели. Названия должны различаться. Обозначь, нужна ли "
+            "первая тема для второй. assessment — краткое наблюдение, не оценка личности.",
+            RouteDraft, {"цель": s["goal"], "ответы": s["observations"]},
         )
+        try:
+            return draft.plan()
+        except ValidationError as error:
+            raise ProviderError("Модель не предложила две разные темы. Попробуйте ещё раз.") from error
 
     async def exercise(self, s: dict, topic: dict, practice: bool = False) -> dict:
         if s["source"] == "demo":
             step = Step.model_validate(demo.step(topic["title"], s["retry"] % 2 == 1, practice))
         else:
-            role = "practice" if practice else "teacher"
-            step = await self.tutor.generate(
-                role, ("Дай короткое объяснение и одну новую задачу на применение. Вопрос должен "
-                       "работать без подсказки из theory; theory показывается согласно режиму. "
-                       "Можно использовать kind=choice с 3 вариантами или kind=open "
-                       "с options=[] и correct_id=null. reference — заранее решённый эталон."),
-                Step, {"цель": s["goal"], "тема": topic["title"], "фокус": topic["summary"],
-                       "режим": "practice" if practice else s["mode"],
+            context = {"цель": s["goal"], "тема": topic["title"], "фокус": topic["summary"],
                        "изученное": [t["title"] for t in s["topics"] if t["material"]],
                        "материал": topic["material"]["theory"] if topic["material"] else None,
-                       "предыдущая обратная связь": s["feedback"]},
-            )
+                       "предыдущая обратная связь": s["feedback"]}
+            if not practice and s["mode"] == "guided":
+                draft = await self.tutor.generate(
+                    "teacher", "Напиши в theory короткую идею и один пример. В prompt дай новую "
+                    "задачу на ту же идею. correct_answer — единственный верный ответ; "
+                    "distractor_one и distractor_two — разные неверные ответы. Объясни ответ.",
+                    GuidedDraft, context,
+                )
+                step = Step(theory=draft.theory, question=live_choice(draft))
+            else:
+                task = await self.tutor.generate(
+                    "practice" if practice else "teacher",
+                    "Напиши выполнимую задачу с коротким открытым ответом. Не раскрывай ответ в prompt. "
+                    "reference — полный правильный ответ, theory — краткое объяснение после решения.",
+                    OpenDraft, context,
+                )
+                step = Step(theory=task.theory, question=Question(
+                    prompt=task.prompt, kind="open", options=[], correct_id=None, reference=task.reference,
+                ))
         return new_card(step.question, "practice" if practice else "study", topic_id=topic["id"],
                         mode="discovery" if practice else s["mode"], theory=step.theory)
 
@@ -308,15 +338,17 @@ class Learning:
             topic = find_topic(s, a.topic_id)
             if not topic["material"]:
                 raise LearningError("Дискуссия открывается после освоения темы.")
-            opening = await battle.open_battle(self.tutor, s["source"], topic)
+            source = "live" if a.use_live else s["source"]
+            opening = await battle.open_battle(self.tutor, source, topic)
             if not opening.suitable:
                 raise LearningError(opening.prompt)
-            s["battle"] = {"topic_id": topic["id"], "open": True, "summary": None,
+            s["battle"] = {"topic_id": topic["id"], "source": source, "open": True, "summary": None,
                            "messages": [{"role": "tutor", "text": opening.prompt}]}
             return
         if not active or not active["open"]:
             raise LearningError("Сейчас нет открытой дискуссии.")
         messages = active["messages"]
+        source = active.get("source", s["source"])
         if a.kind == "battle_finish":
             active["open"] = False
             if len(messages) == 1:
@@ -324,7 +356,7 @@ class Learning:
                 return
             try:
                 topic = find_topic(s, active["topic_id"])
-                active["summary"] = await battle.respond(self.tutor, s["source"], topic, messages, True)
+                active["summary"] = await battle.respond(self.tutor, source, topic, messages, True)
             except ProviderError:
                 active["summary"] = "Дискуссия завершена. Модель не смогла подготовить итог; реплики сохранены."
             return
@@ -334,7 +366,7 @@ class Learning:
             raise LearningError("Для короткого формата достаточно шести реплик. Подведите итог.")
         topic = find_topic(s, active["topic_id"])
         messages.append({"role": "learner", "text": a.answer})
-        reply = await battle.respond(self.tutor, s["source"], topic, messages, False)
+        reply = await battle.respond(self.tutor, source, topic, messages, False)
         messages.append({"role": "tutor", "text": reply})
 
     async def review_action(self, s: dict, a: Action) -> None:

@@ -5,7 +5,9 @@ from unittest.mock import patch
 
 import httpx
 
-from schemas import Hint
+from pydantic import ValidationError
+
+from schemas import ChoiceDraft, Hint, RouteDraft
 from services.llm import ProviderError, Tutor
 
 
@@ -38,3 +40,14 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
             tutor = Tutor()
         with self.assertRaises(ProviderError):
             await tutor.generate("practice", "Дай подсказку.", Hint, {})
+
+    def test_compact_drafts_keep_server_side_validation(self):
+        question = ChoiceDraft(prompt="Вопрос?", correct_answer="2", distractor_one="3",
+                               distractor_two="4", explanation="Ответ — 2.").question()
+        self.assertEqual(question.options[0].id, question.correct_id)
+        route = RouteDraft(assessment="Диагностика завершена.", first_title="Основа",
+                           first_summary="Разберём доли.", second_title="Применение",
+                           second_summary="Сравним доли.", second_requires_first=True)
+        self.assertEqual(route.plan().topics[1].requires, [1])
+        with self.assertRaises(ValidationError):
+            route.model_copy(update={"second_title": route.first_title}).plan()

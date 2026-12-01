@@ -1,6 +1,8 @@
+import re
+
 from schemas import BattleOpening, BattleReply
 from services import demo
-from services.llm import Tutor
+from services.llm import ProviderError, Tutor
 
 
 async def open_battle(tutor: Tutor, source: str, topic: dict) -> BattleOpening:
@@ -27,13 +29,17 @@ async def respond(tutor: Tutor, source: str, topic: dict, messages: list[dict], 
         return demo.battle_reply(messages[-1]["text"], finish)
     instruction = (
         "Подведи краткий итог состоявшейся дискуссии: сильный аргумент, возможное улучшение. "
-        "Не добавляй новую тему."
+        "Не повторяй реплики и не задавай нового вопроса."
         if finish else
-        "Отреагируй на последний довод: один контраргумент или признание поправки и один встречный вопрос. "
-        "Оставайся в изученном материале; не требуй новых знаний."
+        "Ответь именно на слова ученика, а не на вводный вопрос. Назови один сильный момент "
+        "последнего довода и один конкретный контраргумент либо признай обоснованную поправку. "
+        "Не повторяй уже сказанное и не требуй знаний из других тем."
     )
     result = await tutor.generate(
         "battle", instruction, BattleReply,
         battle_context(topic) | {"дискуссия": messages},
     )
+    normalize = lambda text: re.sub(r"\W+", "", text).casefold()
+    if any(normalize(result.text) == normalize(m["text"]) for m in messages if m["role"] == "tutor"):
+        raise ProviderError("Модель повторила прежнюю реплику. Попробуйте переформулировать довод.")
     return result.text

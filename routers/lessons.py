@@ -4,11 +4,16 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 
 from schemas import Action, ProviderSettings, RenameChat, StartLesson
-from services import demo
+from services import courses, demo
 from services.learning import Learning, LearningError
 from services.notes import markdown, transcript_markdown
 
 router = APIRouter(prefix="/api")
+
+
+@router.get("/courses")
+def catalog():
+    return courses.catalog()
 
 
 @router.get("/status")
@@ -73,7 +78,15 @@ def download_notes(lesson_id: UUID, request: Request):
 def download_chat(lesson_id: UUID, request: Request):
     lesson = request.app.state.learning.get(str(lesson_id))
     return PlainTextResponse(transcript_markdown(lesson), media_type="text/markdown",
-                             headers={"Content-Disposition": 'attachment; filename="marshostack-chat.md"'})
+                              headers={"Content-Disposition": 'attachment; filename="marshostack-chat.md"'})
+
+
+@router.get("/lessons/{lesson_id}/notebook.md")
+def download_notebook(lesson_id: UUID, request: Request):
+    lesson = request.app.state.learning.get(str(lesson_id))
+    from services.notes import notebook_markdown
+    return PlainTextResponse(notebook_markdown(lesson), media_type="text/markdown",
+                             headers={"Content-Disposition": 'attachment; filename="marshostack-notebook.md"'})
 
 
 @router.post("/lessons/{lesson_id}/actions")

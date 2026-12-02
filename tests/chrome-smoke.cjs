@@ -56,7 +56,7 @@ async function run() {
 
   try {
     await page.setViewport({width: 1440, height: 900});
-    await page.goto(root, {waitUntil: "networkidle0"});
+    await page.goto(new URL("studio", root).href, {waitUntil: "networkidle0"});
     assert.equal(await text("h1"), "Чему хотите научиться?");
     assert.ok(await noOverflow());
     if (output) await page.screenshot({path: join(output, "marshostack-desktop.png")});

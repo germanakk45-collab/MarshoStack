@@ -28,7 +28,7 @@ async function main() {
   const failures = [];
   try {
     const page = await browser.newPage();
-    await page.goto(root.href, {waitUntil: "networkidle0"});
+    await page.goto(new URL("studio", root).href, {waitUntil: "networkidle0"});
     for (const scenario of cases) {
       try {
         await page.click("#new-chat");

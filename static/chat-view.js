@@ -124,6 +124,12 @@ function cardView(card, chat, handlers, {active = false, compact = false} = {}) 
   block.append(prompt);
   const review = card.kind === "review";
   const submit = (kind, more = {}) => handlers.act(kind, {item_id: card.id, ...more});
+  if (active && card.revealed) {
+    const controls = el("div", "inline-actions");
+    controls.append(button("Продолжить", "primary", () => submit("continue_revealed"), "next"));
+    block.append(el("h3", "task-label", "Разбор решения"), rich(card.revealed), controls);
+    return block;
+  }
   if (card.answer_kind === "choice") {
     const options = el(active ? "div" : "ul", `options${active ? "" : " historical"}`);
     for (const [index, option] of card.options.entries()) {
@@ -165,8 +171,9 @@ function cardView(card, chat, handlers, {active = false, compact = false} = {}) 
       controls.append(button("Ответить в чате", "quiet", handlers.focusAnswer, "chat"));
     }
     controls.append(button("Не знаю", "quiet", () => submit(review ? "review_unknown" : "unknown")));
-    if (card.mode === "discovery" && card.hints.length < 3) {
-      controls.append(button(`Подсказка ${card.hints.length + 1}/3`, "quiet", () => submit("hint"), "hint"));
+    const hintLimit = card.hint_limit ?? 3;
+    if (card.mode === "discovery" && card.hints.length < hintLimit) {
+      controls.append(button(`Подсказка ${card.hints.length + 1}/${hintLimit}`, "quiet", () => submit("hint"), "hint"));
     }
     if (card.kind === "study" && card.mode === "discovery") {
       controls.append(button("Объясните тему", "quiet", () => submit("show_theory")));

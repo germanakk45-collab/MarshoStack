@@ -18,7 +18,7 @@ async function main() {
     await p.setViewport({width:1440,height:940});
     await p.emulateMediaFeatures([{name:"prefers-reduced-motion",value:"reduce"}]);
     await p.evaluateOnNewDocument(()=>localStorage.setItem("marshostack:theme","light"));
-    await p.goto(root.href,{waitUntil:"networkidle0"});
+    await p.goto(new URL("studio", root).href,{waitUntil:"networkidle0"});
     const shot = name=>p.screenshot({path:join(folder,name+".webp"),type:"webp",quality:86});
     const done = ()=>p.waitForFunction(()=>document.querySelector("#transcript").getAttribute("aria-busy")==="false");
     const send = async text=>{await p.type("#message",text); await p.keyboard.press("Enter");};

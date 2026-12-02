@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f3f3f0">
+  <title>Каталог курсов · MarshoStack 2.0</title>
+  <meta name="description" content="Выбери авторский курс или собери учебный маршрут с ИИ под свою задачу.">
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/courses.css">
+  <script type="module" src="/static/catalog.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">К содержанию</a>
+  <header class="mast frame">
+    <a class="brand" href="/" aria-label="MarshoStack 2.0, главная"><img alt="" src="/static/mark.svg" width="36" height="36">MarshoStack <small>2.0</small></a>
+    <nav class="tabs" aria-label="Учебное пространство">
+      <a href="#catalog" id="nav-catalog" aria-current="page">Каталог</a>
+      <a href="#saved" id="nav-saved">Мои курсы</a>
+    </nav>
+    <a class="studio-link" href="/studio"><img src="/static/icons/gear-six.svg" width="18" height="18" alt=""> <span>Настройки студии</span></a>
+  </header>
+  <main class="frame" id="main" tabindex="-1">
+    <noscript>Включи JavaScript, чтобы открыть каталог и начать курс.</noscript>
+    <div id="catalog-view">
+      <section class="intro" aria-labelledby="intro-title">
+        <div class="intro-copy">
+          <p class="eyebrow"><span class="dot"></span> Образовательная студия</p>
+          <h1 id="intro-title">Чему хочешь<br><span>научиться?</span></h1>
+          <p class="lede">Выбери готовый курс или задай свою цель. На каждом этапе тебя ждёт задача, в которой пригодятся новые знания.</p>
+          <a class="action primary" href="#catalog">Выбрать курс <span aria-hidden="true">↓</span></a>
+        </div>
+        <figure class="portal">
+          <img src="/static/art/freedom-portal.webp" alt="" width="1440" height="1440" fetchpriority="high">
+          <figcaption><span class="figure-tag">MS / 2.0</span><span lang="en">Freedom of learning</span></figcaption>
+        </figure>
+      </section>
+      <section class="shelf" id="catalog" aria-labelledby="catalog-title" tabindex="-1">
+        <div class="section-head"><div><p class="eyebrow">01 / Коллекция</p><h2 id="catalog-title">Авторские курсы</h2></div>
+          <p>Программа, примеры и задания подготовлены заранее. Открой курс, чтобы увидеть его этапы.</p>
+        </div>
+        <div id="programs" class="programs" aria-busy="true"><p class="status">Загружаем каталог…</p></div>
+      </section>
+      <section class="custom-band" aria-labelledby="custom-title">
+        <div><p class="eyebrow"><span class="dot"></span> Живой курс с ИИ</p><h2 id="custom-title">Своя тема.<br>Свой маршрут.</h2></div>
+        <div><p>Опиши, что хочешь уметь. Модель предложит программу и задания под твою цель.</p>
+          <button id="custom-start" class="action light" type="button">Создать свой курс <span aria-hidden="true">↗</span></button>
+        </div>
+      </section>
+      <section class="shelf" id="saved" aria-labelledby="saved-title" tabindex="-1">
+        <div class="section-head"><div><p class="eyebrow">02 / Библиотека</p><h2 id="saved-title">Мои курсы</h2></div><p>Здесь можно вернуться к начатому курсу.</p></div>
+        <div id="sessions" aria-busy="true"><p class="status">Загружаем курсы…</p></div>
+      </section>
+    </div>
+    <div id="player-view" hidden><div class="course-stage" id="course-stage" tabindex="-1"></div></div>
+  </main>
+  <footer class="footer frame"><span>MarshoStack <b>2.0</b></span><nav aria-label="О проекте"><a href="/static/freedom.html">О платформе</a><a href="/studio">История и настройки</a><a href="/license">Лицензия</a></nav></footer>
+  <dialog id="enrol" aria-labelledby="enrol-title">
+    <div class="drawer-head"><span class="eyebrow" id="enrol-kind"></span><button type="button" class="icon-button" id="enrol-close" aria-label="Закрыть"><img alt="" src="/static/icons/x.svg" width="20" height="20"></button></div>
+    <h2 id="enrol-title"></h2><p id="enrol-desc" class="muted"></p>
+    <details id="outline"><summary>Программа курса</summary><ol id="outline-levels"></ol></details>
+    <form id="enrol-form">
+      <fieldset id="entry-field"><legend>Точка старта</legend>
+        <div class="choices"><label><input type="radio" name="entry" value="beginner" checked> С нуля</label>
+          <label><input type="radio" name="entry" value="experienced"> Уже есть опыт</label></div>
+      </fieldset>
+      <label id="experience-field" class="field" hidden>Что ты уже умеешь?
+        <textarea id="experience" rows="3" maxlength="16000" placeholder="Например: уже работаю с переменными, но путаюсь в условиях."></textarea>
+      </label>
+      <label id="goal-field" class="field" hidden>Чему хочешь научиться?
+        <textarea id="custom-goal" rows="4" maxlength="20000" placeholder="Опиши задачу, которую хочешь решать самостоятельно."></textarea>
+      </label>
+      <fieldset><legend>Как начать</legend><div class="choices modes">
+        <label><input type="radio" name="mode" value="guided" checked><span>С объяснения<small>Сначала разберём пример.</small></span></label>
+        <label><input type="radio" name="mode" value="discovery"><span>С исследования<small>Сначала попробуешь сам.</small></span></label>
+      </div></fieldset>
+      <p class="model-note" id="authored-note" hidden>Можно начать без модели. Студия проверяет ответы из авторского списка локально. Если модель подключена, студия отправит ей на проверку ответ, которого нет в списке, вместе с твоей целью и контекстом задания.</p>
+      <p class="model-note" id="model-note">Для живого курса нужна подключённая модель. <a href="/studio">Настроить модель ↗</a></p>
+      <p class="form-error" id="enrol-error" role="alert"></p>
+      <button class="action primary" id="enrol-submit" type="submit">Начать курс <span aria-hidden="true">→</span></button>
+    </form>
+  </dialog>
+</body>
+</html>

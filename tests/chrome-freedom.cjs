@@ -21,7 +21,7 @@ async function run(){
       assert.equal(root.port,"38150");
       await page.setViewport({width:1152,height:720});
       await page.evaluateOnNewDocument(()=>localStorage.setItem("marshostack:theme","light"));
-      await page.goto(root.href,{waitUntil:"networkidle0"});
+      await page.goto(new URL("studio",root).href,{waitUntil:"networkidle0"});
       const shoot = name => page.screenshot({path:resolve(`static/art/studio-${name}.webp`),type:"webp",quality:88});
       await page.type("#message","Хочу изучить Python с нуля. Никогда не программировал и ничего не знаю");
       await page.keyboard.press("Enter");
@@ -78,12 +78,10 @@ async function run(){
       assert.equal(new URL(page.url()).hash,"#path");
     }
     await Promise.all([page.waitForNavigation({waitUntil:"networkidle0"}),page.click(".hero-actions .action")]);
-    await page.waitForSelector("#composer",{visible:true});
-    await page.waitForFunction(()=>{const n=document.querySelector("#slash"),r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
-    await page.click("#slash");
-    await page.waitForSelector("#cmd-map",{visible:true});
+    await Promise.all(["python","english","spanish"].map(id =>
+      page.waitForSelector(`[data-course-id="${id}"] button`,{visible:true})));
     assert.deepEqual(failures,[]);
-    console.log("Chrome passed: landing, local images, 3 moving layers, reduced motion, navigation, map, 4 previews, FAQ, mobile menu, 320–1440px, workspace CTA and slash menu.");
+    console.log("Chrome passed: landing, local images, 3 moving layers, reduced motion, navigation, map, 4 previews, FAQ, mobile menu, 320–1440px and course catalog CTA.");
   }finally{const proc=browser.process();await browser.disconnect();proc?.kill();}
 }
 run().then(()=>process.exit(0),e=>{console.error(e);process.exit(1);});

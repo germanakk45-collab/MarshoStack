@@ -100,7 +100,7 @@ async function run() {
     const id = () => page.evaluate(() => localStorage.getItem("marshostack:last-chat"));
     const cardId = () => page.$eval("#active-card", node => node.dataset.cardId);
 
-    await page.goto(root.href, {waitUntil: "networkidle0"});
+    await page.goto(new URL("studio", root).href, {waitUntil: "networkidle0"});
     await visible("#welcome");
     const slowGoal = "Медленный учебный чат";
     await send(slowGoal);

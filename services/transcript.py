@@ -14,6 +14,8 @@ def visible_card(card: dict | None) -> dict | None:
         "prompt": question["prompt"], "options": question["options"], "mode": card.get("mode"),
         "hints": card["hints"], "topic_id": card.get("topic_id"), "context": card.get("context"),
         "theory": card.get("theory") if card.get("mode") == "guided" else None,
+        "origin": card.get("origin"), "hint_limit":len(card.get("hint_bank", [1,2,3])),
+        "revealed": card.get("revealed"),
     }
 
 
@@ -46,7 +48,8 @@ def history(s: dict) -> list:
     post(log, s["goal"], "learner")
     if s["phase"] == "intro":
         return log
-    post(log, "Офлайн-пример о дробях. Здесь используются готовые задания, а не модель."
+    post(log, "Начинаем с авторского стартового маршрута." if s.get("prepared") else
+         "Офлайн-пример о дробях. Здесь используются готовые задания, а не модель."
          if s["source"] == "demo" else "Начнём с двух коротких вопросов, чтобы подобрать маршрут под вашу цель.")
     for observation in s["observations"]:
         post(log, observation["question"], title="Диагностика")
@@ -89,9 +92,9 @@ def record(s: dict, before: dict, action: Action) -> None:
             text = action.answer
         post(log, text, "learner")
     elif kind == "ask":
-        post(log, action.answer, "learner")
+        post(log, action.answer, "learner", channel="mentor")
         if reply := s.pop("_reply", None):
-            post(log, reply)
+            post(log, reply, channel="mentor")
     elif kind == "clarify":
         post(log, action.answer, "learner")
     if probe_text := s.pop("_probe_text", None):

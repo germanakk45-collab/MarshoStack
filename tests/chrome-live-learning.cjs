@@ -16,7 +16,7 @@ async function main() {
   const ids = [];
   try {
     const page = await browser.newPage();
-    await page.goto(root.href, {waitUntil: "networkidle0"});
+    await page.goto(new URL("studio", root).href, {waitUntil: "networkidle0"});
     const send = async text => {
       await page.type("#message", text);
       await page.keyboard.press("Enter");

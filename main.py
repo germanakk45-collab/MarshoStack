@@ -81,6 +81,10 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
 
     @app.get("/", include_in_schema=False)
     def home():
+        return FileResponse(ROOT / "static" / "courses.html")
+
+    @app.get("/studio", include_in_schema=False)
+    def studio():
         return FileResponse(ROOT / "static" / "index.html")
 
     @app.get("/notice", include_in_schema=False)

@@ -19,9 +19,18 @@ class StrictModel(BaseModel):
 
 
 class StartLesson(StrictModel):
+    request_id: UUID | None = None
     goal: GoalText
     source: Source
     mode: Mode | None = None
+    course_id: Short | None = None
+    course_entry: Literal["beginner", "experienced"] | None = None
+
+    @model_validator(mode="after")
+    def consistent_enrolment(self):
+        if self.course_entry and not self.course_id or self.course_id and self.source != "live":
+            raise ValueError("Invalid course enrolment")
+        return self
 
 
 class RenameChat(StrictModel):
@@ -41,7 +50,7 @@ class Action(StrictModel):
     kind: Literal[
         "answer", "choose_mode", "next", "hint", "show_theory", "practice", "battle_start",
         "battle_reply", "battle_finish", "review_start", "review_answer", "review_later",
-        "set_mode", "ask", "unknown", "review_unknown", "clarify",
+        "set_mode", "ask", "unknown", "review_unknown", "clarify", "reveal", "continue_revealed", "extend_course",
     ]
     item_id: str | None = Field(default=None, max_length=40)
     topic_id: str | None = Field(default=None, max_length=24)

@@ -144,21 +144,22 @@ function updateComposer() {
   const waiting = waitingFor();
   const creating = !chat && starts.has(viewVersion);
   const inBattle = chat?.battle?.open;
-  $("ask-toggle").hidden = !card;
-  $("ask-toggle").setAttribute("aria-pressed", String(ask));
-  $("ask-toggle").textContent = ask ? "Режим: вопрос" : "Спросить наставника";
+  const asking = ask || Boolean(card?.revealed);
+  $("ask-toggle").hidden = !card || Boolean(card.revealed);
+  $("ask-toggle").setAttribute("aria-pressed", String(asking));
+  $("ask-toggle").textContent = asking ? "Режим: вопрос" : "Спросить наставника";
   $("input-label").textContent = !chat ? "Учебная цель" : inBattle ? "Ваш аргумент" :
-    ask ? "Вопрос наставнику" : card?.answer_kind === "open" ? "Ответ в чате" : "Диалог с наставником";
+    asking ? "Вопрос наставнику" : card?.answer_kind === "open" ? "Ответ в чате" : "Диалог с наставником";
   input.placeholder = !chat ? "Например, разобраться в рекурсии" :
     inBattle ? "Ваш аргумент или возражение" :
     chat.phase === "clarify" ? "Ответьте своими словами" :
-    ask ? "Что хотите уточнить?" :
+    asking ? "Что хотите уточнить?" :
     card?.answer_kind === "open" ? "Напишите ваш ответ" : "Напишите сообщение";
   $("transcript").setAttribute("aria-busy", String(waiting));
   $("composer").dataset.pending = String(waiting || creating);
   $("composer-help").textContent = waiting ? "Готовим ответ в этом чате…" :
     creating ? "Создаём чат…" :
-    card?.answer_kind === "choice" && !ask ? "Выберите вариант в карточке" : "Enter — отправить";
+    card?.answer_kind === "choice" && !asking ? "Выберите вариант в карточке" : "Enter — отправить";
   const commandInput = input.value.trimStart().startsWith("/");
   $("send").disabled = !input.value.trim() || (!commandInput && (pending || waiting || creating || !ready));
   const solution = $("solution");
@@ -215,7 +216,8 @@ function focusAnswer() {
 
 async function submitSolution(card, value) {
   const target = chat;
-  if (!target || activeCard(target)?.id !== card.id || pending || waitingFor(target)) return;
+  const current = activeCard(target);
+  if (!target || current?.id !== card.id || current.revealed || pending || waitingFor(target)) return;
   if (!value.trim()) return;
   if ([...value].length > messageLimit) return notice(`Решение может содержать до ${messageLimit.toLocaleString("ru")} символов.`, true);
   const key = `${target.id}/${card.id}`;
@@ -463,7 +465,7 @@ function submitMessage() {
   if (chat.phase === "clarify") return act("clarify", {answer: text}, {consume: true});
   if (chat.phase === "intro") return act("next");
   const card = activeCard(chat);
-  if (card && !ask) {
+  if (card && !card.revealed && !ask) {
     const review = card.kind === "review";
     if (/^не\s+знаю[.!]?$/iu.test(text)) {
       return act(review ? "review_unknown" : "unknown", {item_id: card.id}, {consume: true});

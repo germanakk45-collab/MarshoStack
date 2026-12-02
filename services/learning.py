@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import re
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -12,9 +13,10 @@ from database import Database
 from models import Lesson, Turn
 from schemas import (
     Action, Assessment, ChatReply, ChoiceDraft, DiscoveryDraft, GuidedDraft, Hint, OpenDraft, Plan,
-    Question, RouteDraft, StartLesson, Step,
+    PlanOnlyTurn, Question, RouteDraft, StartLesson, Step,
 )
-from services import adaptive, battle, demo, review, transcript
+from services import adaptive, battle, courses, demo, review, transcript
+from services.course_content import COURSES, exact_grade
 from services.llm import ProviderError, Tutor
 from services.transcript import visible_card
 
@@ -61,6 +63,11 @@ def public_lesson(lesson: Lesson) -> dict:
         "id": lesson.id, "revision": lesson.revision, "busy": lesson.active_request is not None,
         "goal": s["goal"], "title": s.get("title", s["goal"]), "source": s["source"],
         "phase": s["phase"], "mode": s["mode"], "transcript": transcript.history(s),
+        "course_id": s.get("course_id"), "prepared": bool(s.get("prepared")),
+        "course_module": s.get("course_module", "Персональный маршрут"),
+        "current_theory": (current or {}).get("learning", {}).get("guided_theory"),
+        "clarification": s.get("pending_clarification") if s["phase"] == "clarify" else None,
+        "mentor_messages": [e for e in s.get("transcript", []) if e.get("channel") == "mentor"],
         "adaptive": s.get("engine_version") == 2,
         "next_step": ("check" if s.get("pending_check") else "practice"
                       if current and current.get("learning", {}).get("stage") == "practice" else None),
@@ -72,12 +79,7 @@ def public_lesson(lesson: Lesson) -> dict:
             "due": [t["id"] for t in scheduled if review.available(t["review"])],
             "next_due": min((t["review"]["due"] for t in scheduled), default=None),
         },
-        "topics": [
-            {"id": t["id"], "title": t["title"], "summary": t["summary"], "requires": t["requires"],
-             "status": "mastered" if t["material"] else "active" if t["id"] == s["current"] else "unseen",
-             "material": t["material"]["theory"] if t["material"] else None}
-            for t in s["topics"]
-        ],
+        "topics": list(courses.delivered_topics(s)),
     }
 
 
@@ -102,7 +104,8 @@ class Learning:
                 s = row.state
                 title = s.get("title", s["goal"])
                 if term in title.casefold() or term in s["goal"].casefold():
-                    result.append({"id": row.id, "goal": s["goal"], "source": s["source"], "title": title})
+                    result.append({"id": row.id, "goal": s["goal"], "source": s["source"], "title": title,
+                                   "course_id": s.get("course_id"), "phase": s["phase"]})
             return result
 
     def rename(self, lesson_id: str, title: str) -> dict:
@@ -137,12 +140,25 @@ class Learning:
         if data.source == "live":
             title = " ".join(data.goal.split())
             state.update(engine_version=2, phase="intro", mode=data.mode or "guided", clarifications=[],
-                         title=title if len(title) <= 180 else title[:179].rstrip() + "…")
+                          title=title if len(title) <= 180 else title[:179].rstrip() + "…")
+            if data.course_id:
+                if data.course_id not in COURSES:
+                    raise LearningError("Направление курса не найдено.", 404)
+                courses.enrol(state, data.course_id, data.course_entry == "beginner", self.install_plan)
         else:
             state["card"] = new_card(await self.diagnostic(state), "diagnostic")
         state["transcript"] = transcript.history(state)
         with self.db.write() as session:
-            lesson = Lesson(id=str(uuid4()), revision=0, state=state)
+            lesson_id = str(data.request_id or uuid4())
+            if data.request_id:
+                digest = hashlib.sha256(data.model_dump_json(exclude={"request_id"}).encode()).hexdigest()
+                existing = session.get(Lesson, lesson_id)
+                if existing:
+                    if existing.state.get("enrolment_digest") != digest:
+                        raise LearningError("Этот запрос уже использован для другого курса.", 409)
+                    return public_lesson(existing)
+                state["enrolment_digest"] = digest
+            lesson = Lesson(id=lesson_id, revision=0, state=state)
             session.add(lesson)
             return public_lesson(lesson)
 
@@ -249,9 +265,18 @@ class Learning:
         return True
 
     async def exercise(self, s: dict, topic: dict, practice: bool = False) -> dict:
+        if practice and topic.get("starter"):
+            return courses.authored_card(s, topic, topic["learning"], True, new_card, reinforcement=True)
         if s.get("engine_version") == 2 and not practice:
             learning = topic.setdefault("learning", {"stage": "check", "material": [], "attempts": []})
             stage = learning["stage"]
+            if topic.get("starter"):
+                authored = courses.authored_card(s, topic, learning, stage == "practice", new_card)
+                if authored is not None:
+                    return authored
+                if not self.tutor.available:
+                    raise ProviderError("Варианты для самостоятельной практики с разбором исчерпаны. "
+                                        "Подключите модель в настройках для нового задания.")
             draft = await adaptive.lesson(self.tutor, s, topic, stage=stage, mode=s["mode"])
             full_lesson = stage == "check" and s["mode"] == "guided" and not learning.get("guided_theory")
             if full_lesson:
@@ -356,14 +381,60 @@ class Learning:
             card = self.target(s, a)
             if card["kind"] != "study" or card.get("mode") != "discovery":
                 raise LearningError("Для этого задания объяснение недоступно.")
-            card["mode"] = s["mode"] = "guided"
+            self.explain_card(s, card)
             s["feedback"] = None
+        elif a.kind in {"reveal", "continue_revealed"}:
+            card = self.target(s, a)
+            if s.get("engine_version") != 2 or card["kind"] not in {"study", "practice"}:
+                raise LearningError("Разбор доступен только на учебном задании.")
+            if a.kind == "continue_revealed" and not card.get("revealed"):
+                raise LearningError("Сначала откройте разбор.")
+            topic = find_topic(s, card["topic_id"])
+            learning = topic["learning"]
+            if a.kind == "reveal":
+                card["revealed"] = card["question"]["reference"]
+                card["coached"] = True
+                self.retire_practice(learning, card)
+                if card.get("theory") and card["theory"] not in learning["material"]:
+                    learning["material"].append(card["theory"])
+                s["feedback"] = {"tone":"neutral","title":"Разбор решения","text":card["revealed"],
+                                 "theory":card.get("theory")}
+            elif card["kind"] == "practice" and not card.get("main_practice"):
+                s["card"] = None
+                s["feedback"] = None
+            else:
+                learning["stage"] = "practice"
+                s["card"] = None
+                s["feedback"] = {"tone":"neutral","title":"Теперь самостоятельно",
+                                 "text":"Закрепите идею на другой задаче без подсказок."}
+        elif a.kind == "extend_course":
+            if s["phase"] != "complete" or s.get("engine_version") != 2 or (s.get("battle") or {}).get("open"):
+                raise LearningError("Сначала завершите текущий модуль.")
+            route = await self.tutor.generate("probe", "Предложи продолжение курса от освоенных тем к цели: "
+                "новые темы следующего модуля, не повторяй пройденное. Нумерация requires внутри нового модуля с 1.",
+                PlanOnlyTurn, adaptive.background(s))
+            offset = len(s["topics"])
+            if any(t.title.casefold() in {x["title"].casefold() for x in s["topics"]} for t in route.topics):
+                raise ProviderError("Модель предложила уже пройденную тему. Маршрут не изменён.")
+            for n, t in enumerate(route.topics, 1):
+                s["topics"].append({"id":f"t{offset+n}","title":t.title,"summary":t.summary,"material":None,
+                                    "requires":[f"t{offset+i}" for i in t.requires] or [f"t{offset}"]})
+            s.update(current=f"t{offset+1}", phase="plan", assessment=route.text, course_module="Продолжение с ИИ",
+                     prepared=False, feedback=None)
         elif a.kind.startswith("battle_"):
             await self.battle_action(s, a)
         elif a.kind.startswith("review_"):
             await self.review_action(s, a)
         else:
             raise LearningError("Это действие ещё недоступно.")
+
+    @staticmethod
+    def explain_card(s: dict, card: dict) -> None:
+        card["mode"] = s["mode"] = "guided"
+        if card.get("theory") and s.get("engine_version") == 2:
+            learning = find_topic(s, card["topic_id"])["learning"]
+            if card["theory"] not in learning["material"]:
+                learning["material"].append(card["theory"])
 
     async def set_mode(self, s: dict, a: Action) -> None:
         if not a.mode:
@@ -372,7 +443,7 @@ class Learning:
         s["mode"] = a.mode
         if card and card["kind"] == "study" and card["mode"] != a.mode:
             if a.mode == "guided":
-                card["mode"] = "guided"
+                self.explain_card(s, card)
             else:
                 # После объяснения предлагаем другое задание, не стирая старое из переписки.
                 s["retry"] += 1
@@ -431,6 +502,12 @@ class Learning:
             return Assessment(outcome="correct" if correct else "incorrect", feedback=q["reference"]), option["text"]
         if not a.answer:
             raise LearningError("Введите ответ.")
+        if card.get("origin") == "prepared":
+            if exact_grade(a.answer, card["answers"]):
+                return Assessment(outcome="correct", feedback=q["reference"]), a.answer
+            if not self.tutor.available:
+                return Assessment(outcome="uncertain", feedback="Ответ не совпал с авторскими вариантами. "
+                    "Сверьтесь с контекстом или подключите ИИ для смысловой проверки своей формулировки."), a.answer
         if s["source"] == "demo":
             return Assessment.model_validate(demo.grade(a.answer, q["reference"])), a.answer
         grade = await self.tutor.generate(
@@ -446,6 +523,8 @@ class Learning:
 
     async def answer(self, s: dict, a: Action) -> None:
         card = self.target(s, a)
+        if card.get("revealed"):
+            raise LearningError("Ответ уже открыт. Перейдите к самостоятельной задаче.")
         unsure = a.kind == "unknown" or (card["kind"] == "diagnostic" and a.answer
                                          and a.answer.casefold().strip().rstrip(".!") == "не знаю")
         if not unsure and card["kind"] == "diagnostic" and card["question"]["kind"] == "open":
@@ -482,7 +561,7 @@ class Learning:
             await self.adaptive_answer(s, a, topic, card, grade, text)
             return
         if unsure:
-            if card["mode"] == "discovery" and len(card["hints"]) < 3:
+            if card["mode"] == "discovery" and len(card["hints"]) < len(card.get("hint_bank", [1,2,3])):
                 await self.add_hint(s, a)
                 s["feedback"] = None
                 return
@@ -490,7 +569,8 @@ class Learning:
                 card["mode"] = s["mode"] = "guided"
                 s["feedback"] = None
                 return
-            s["feedback"] = {"tone": "neutral", "title": "Разберём этот шаг", "text": card["theory"]}
+            s["feedback"] = {"tone": "neutral", "title": "Разберём этот шаг",
+                             "text": card["theory"] or card["question"]["reference"]}
             s["card"] = None
             s["retry"] += 1
             return
@@ -516,6 +596,13 @@ class Learning:
             s["retry"] += 1
 
     @staticmethod
+    def retire_practice(learning: dict, card: dict) -> None:
+        if card.get("main_practice"):
+            prompts = learning.setdefault("assisted_prompts", [])
+            if card["question"]["prompt"] not in prompts:
+                prompts.append(card["question"]["prompt"])
+
+    @staticmethod
     def advance_topic(s: dict, topic: dict) -> None:
         topic["review"] = review.schedule()
         s["current"] = next((t["id"] for t in s["topics"] if not t["material"]), None)
@@ -536,16 +623,17 @@ class Learning:
                 learning["material"] = (material + [card["theory"]])[-8:]
 
         if a.kind == "unknown":
-            if card["mode"] == "discovery" and len(card["hints"]) < 3:
+            if card["mode"] == "discovery" and len(card["hints"]) < len(card.get("hint_bank", [1,2,3])):
                 await self.add_hint(s, a)
                 s["feedback"] = None
                 return
             if not practice and card["mode"] == "discovery":
-                card["mode"] = s["mode"] = "guided"
+                self.explain_card(s, card)
                 s["feedback"] = None
                 return
             s["feedback"] = {"tone": "neutral", "title": "Разберём этот шаг",
                              "text": card["theory"] or card["question"]["reference"]}
+            self.retire_practice(learning, card)
             s["card"] = None
             return
 
@@ -555,10 +643,13 @@ class Learning:
             s["card"] = None
             if practice and (card.get("coached") or card["hints"]):
                 s["feedback"]["title"] = "Теперь самостоятельно"
+                self.retire_practice(learning, card)
             elif practice:
                 material = ([learning["guided_theory"]] if learning.get("guided_theory") else []) + learning["material"]
                 topic["material"] = {"theory": "\n\n".join(material), "question": card["question"],
                                      "context": card.get("context")}
+                if card.get("origin") == "prepared":
+                    topic["material"].update(origin="prepared", answers=card["answers"])
                 self.advance_topic(s, topic)
             elif card["ready_for_practice"]:
                 learning["stage"] = "practice"
@@ -578,11 +669,13 @@ class Learning:
 
     async def add_hint(self, s: dict, a: Action) -> None:
         card = self.target(s, a)
-        if card.get("mode") != "discovery" or len(card["hints"]) >= 3:
+        if card.get("mode") != "discovery" or len(card["hints"]) >= len(card.get("hint_bank", [1,2,3])):
             raise LearningError("Больше подсказок нет. Попробуйте применить предыдущие.")
         level = len(card["hints"]) + 1
         topic = find_topic(s, card["topic_id"])
-        if s["source"] == "demo" and not a.use_live:
+        if card.get("hint_bank") and not a.use_live:
+            text = card["hint_bank"][level-1]
+        elif s["source"] == "demo" and not a.use_live:
             text = demo.hint(topic["title"], level)
         else:
             result = await self.tutor.generate(
@@ -651,7 +744,8 @@ class Learning:
             if not topic.get("review") or not review.available(topic["review"]):
                 raise LearningError("Срок повторения ещё не подошёл.")
             s["review_card"] = new_card(Question.model_validate(topic["material"]["question"]),
-                                        "review", topic_id=topic["id"], context=topic["material"].get("context"))
+                                        "review", topic_id=topic["id"], context=topic["material"].get("context"),
+                                        **{k: topic["material"][k] for k in ("answers", "origin") if k in topic["material"]})
             s["review_feedback"] = None
             return
         if not card or card["id"] != a.item_id:

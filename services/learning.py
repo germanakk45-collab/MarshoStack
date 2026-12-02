@@ -64,13 +64,14 @@ def public_lesson(lesson: Lesson) -> dict:
         "goal": s["goal"], "title": s.get("title", s["goal"]), "source": s["source"],
         "phase": s["phase"], "mode": s["mode"], "transcript": transcript.history(s),
         "course_id": s.get("course_id"), "prepared": bool(s.get("prepared")),
+        "learning_blocks": courses.public_blocks(s), "textbook": bool(s.get("textbook")),
         "course_module": s.get("course_module", "Персональный маршрут"),
         "current_theory": (current or {}).get("learning", {}).get("guided_theory"),
         "clarification": s.get("pending_clarification") if s["phase"] == "clarify" else None,
         "mentor_messages": [e for e in s.get("transcript", []) if e.get("channel") == "mentor"],
         "adaptive": s.get("engine_version") == 2,
-        "next_step": ("check" if s.get("pending_check") else "practice"
-                      if current and current.get("learning", {}).get("stage") == "practice" else None),
+        "next_step": ("check" if s.get("pending_check") else current["learning"]["stage"]
+                      if current and current.get("learning", {}).get("stage") in {"context", "practice"} else None),
         "assessment": s["assessment"], "diagnostic_step": len(s["observations"]) + 1,
         "current": s["current"], "card": visible_card(s["card"]), "feedback": s["feedback"],
         "battle": s.get("battle"),
@@ -139,7 +140,7 @@ class Learning:
         }
         if data.source == "live":
             title = " ".join(data.goal.split())
-            state.update(engine_version=2, phase="intro", mode=data.mode or "guided", clarifications=[],
+            state.update(engine_version=2, textbook=data.textbook, phase="intro", mode=data.mode or "guided", clarifications=[],
                           title=title if len(title) <= 180 else title[:179].rstrip() + "…")
             if data.course_id:
                 if data.course_id not in COURSES:
@@ -151,7 +152,8 @@ class Learning:
         with self.db.write() as session:
             lesson_id = str(data.request_id or uuid4())
             if data.request_id:
-                digest = hashlib.sha256(data.model_dump_json(exclude={"request_id"}).encode()).hexdigest()
+                excluded = {"request_id"} if data.textbook else {"request_id", "textbook"}
+                digest = hashlib.sha256(data.model_dump_json(exclude=excluded).encode()).hexdigest()
                 existing = session.get(Lesson, lesson_id)
                 if existing:
                     if existing.state.get("enrolment_digest") != digest:
@@ -171,7 +173,7 @@ class Learning:
                 raise LearningError("Урок не найден.", 404)
             previous = session.get(Turn, (lesson_id, key))
             if previous:
-                if previous.payload != payload:
+                if {"educational": False, **previous.payload} != payload:
                     raise LearningError("Этот ID уже принадлежит другому действию.", 409)
                 if previous.status == "done":
                     return public_lesson(lesson)
@@ -282,6 +284,7 @@ class Learning:
             if full_lesson:
                 learning["guided_theory"] = draft.theory
             return new_card(adaptive.question(draft.question), "practice" if stage == "practice" else "study",
+                            stage=stage if s.get("textbook") and (s["mode"] == "guided" or stage == "practice") else None,
                             topic_id=topic["id"], mode="discovery" if stage == "practice" else s["mode"],
                             theory=None if full_lesson else draft.theory, context=draft.context,
                             full_lesson=draft.theory if full_lesson else None,
@@ -339,6 +342,9 @@ class Learning:
             await self.probe_turn(s)
         elif a.kind in {"answer", "unknown"}:
             await self.answer(s, a)
+        elif a.kind == "block_answer" or (a.kind == "ask" and a.educational and s["source"] != "demo"):
+            from services import course_requests
+            await course_requests.handle(self.tutor, s, a)
         elif a.kind == "ask":
             await self.ask(s, a)
         elif a.kind == "set_mode":
@@ -381,7 +387,10 @@ class Learning:
             card = self.target(s, a)
             if card["kind"] != "study" or card.get("mode") != "discovery":
                 raise LearningError("Для этого задания объяснение недоступно.")
-            self.explain_card(s, card)
+            if s.get("textbook"):
+                await self.set_mode(s, a.model_copy(update={"mode": "guided"}))
+            else:
+                self.explain_card(s, card)
             s["feedback"] = None
         elif a.kind in {"reveal", "continue_revealed"}:
             card = self.target(s, a)
@@ -403,7 +412,7 @@ class Learning:
                 s["card"] = None
                 s["feedback"] = None
             else:
-                learning["stage"] = "practice"
+                learning["stage"] = "context" if card.get("stage") == "check" else "practice"
                 s["card"] = None
                 s["feedback"] = {"tone":"neutral","title":"Теперь самостоятельно",
                                  "text":"Закрепите идею на другой задаче без подсказок."}
@@ -440,6 +449,24 @@ class Learning:
         if not a.mode:
             raise LearningError("Выберите режим обучения.")
         card = s["card"]
+        old_mode = s["mode"]
+        if (s.get("textbook") and old_mode != a.mode and s["phase"] == "learning"
+                and (card is None or card["kind"] == "study")):
+            topic = find_topic(s, s["current"])
+            learning = topic.get("learning")
+            if learning and learning["stage"] != "practice":
+                paused = learning.setdefault("paused_modes", {})
+                paused[old_mode] = {"card": card, "pending": s.pop("pending_check", None),
+                                    "stage": learning["stage"], "feedback": s["feedback"]}
+                restore = paused.pop(a.mode, None)
+                s.update(mode=a.mode, card=None, feedback=None)
+                if restore:
+                    learning["stage"] = restore["stage"]
+                    s.update(card=restore["card"], pending_check=restore["pending"], feedback=restore["feedback"])
+                else:
+                    learning["stage"] = "check"
+                    await self.apply(s, a.model_copy(update={"kind": "next"}))
+                return
         s["mode"] = a.mode
         if card and card["kind"] == "study" and card["mode"] != a.mode:
             if a.mode == "guided":
@@ -561,7 +588,7 @@ class Learning:
             await self.adaptive_answer(s, a, topic, card, grade, text)
             return
         if unsure:
-            if card["mode"] == "discovery" and len(card["hints"]) < len(card.get("hint_bank", [1,2,3])):
+            if (card["mode"] == "discovery" or card.get("stage") == "context") and len(card["hints"]) < len(card.get("hint_bank", [1,2,3])):
                 await self.add_hint(s, a)
                 s["feedback"] = None
                 return
@@ -623,12 +650,15 @@ class Learning:
                 learning["material"] = (material + [card["theory"]])[-8:]
 
         if a.kind == "unknown":
-            if card["mode"] == "discovery" and len(card["hints"]) < len(card.get("hint_bank", [1,2,3])):
+            if (card["mode"] == "discovery" or card.get("stage") == "context") and len(card["hints"]) < len(card.get("hint_bank", [1,2,3])):
                 await self.add_hint(s, a)
                 s["feedback"] = None
                 return
             if not practice and card["mode"] == "discovery":
-                self.explain_card(s, card)
+                if s.get("textbook"):
+                    await self.set_mode(s, a.model_copy(update={"mode": "guided"}))
+                else:
+                    self.explain_card(s, card)
                 s["feedback"] = None
                 return
             s["feedback"] = {"tone": "neutral", "title": "Разберём этот шаг",
@@ -651,8 +681,8 @@ class Learning:
                 if card.get("origin") == "prepared":
                     topic["material"].update(origin="prepared", answers=card["answers"])
                 self.advance_topic(s, topic)
-            elif card["ready_for_practice"]:
-                learning["stage"] = "practice"
+            elif card["ready_for_practice"] or card.get("stage") == "context":
+                learning["stage"] = "context" if card.get("stage") == "check" else "practice"
             return
 
         card["last_attempt"] = text
@@ -669,7 +699,8 @@ class Learning:
 
     async def add_hint(self, s: dict, a: Action) -> None:
         card = self.target(s, a)
-        if card.get("mode") != "discovery" or len(card["hints"]) >= len(card.get("hint_bank", [1,2,3])):
+        if (card.get("mode") != "discovery" and card.get("stage") != "context"
+                or len(card["hints"]) >= len(card.get("hint_bank", [1,2,3]))):
             raise LearningError("Больше подсказок нет. Попробуйте применить предыдущие.")
         level = len(card["hints"]) + 1
         topic = find_topic(s, card["topic_id"])

@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1400)]
@@ -20,6 +21,7 @@ class StrictModel(BaseModel):
 
 class StartLesson(StrictModel):
     request_id: UUID | None = None
+    textbook: bool = False
     goal: GoalText
     source: Source
     mode: Mode | None = None
@@ -50,7 +52,7 @@ class Action(StrictModel):
     kind: Literal[
         "answer", "choose_mode", "next", "hint", "show_theory", "practice", "battle_start",
         "battle_reply", "battle_finish", "review_start", "review_answer", "review_later",
-        "set_mode", "ask", "unknown", "review_unknown", "clarify", "reveal", "continue_revealed", "extend_course",
+        "set_mode", "ask", "unknown", "review_unknown", "clarify", "reveal", "continue_revealed", "extend_course", "block_answer",
     ]
     item_id: str | None = Field(default=None, max_length=40)
     topic_id: str | None = Field(default=None, max_length=24)
@@ -58,6 +60,7 @@ class Action(StrictModel):
     answer: AnswerText = ""
     mode: Mode | None = None
     use_live: bool = False
+    educational: bool = False
 
 
 class Choice(StrictModel):
@@ -175,20 +178,73 @@ class GuidedLessonDraft(LessonDraft):
 
 
 class LessonSection(StrictModel):
+    purpose: Literal["explanation", "worked_example", "takeaway"]
     heading: Short
     lines: list[str] = Field(min_length=1, max_length=160)
 
+    @field_validator("lines")
+    @classmethod
+    def has_content(cls, value: list[str]) -> list[str]:
+        if not any(line.strip() for line in value):
+            raise ValueError("A section needs content below its heading")
+        return value
+
 
 class GuidedLessonOutput(StrictModel):
-    sections: list[LessonSection] = Field(min_length=1, max_length=12)
+    title: Short
+    sections: list[LessonSection] = Field(min_length=4, max_length=12)
     context: Text | None = None
     question: QuestionDraft
     ready_for_practice: StrictBool
 
+    @field_validator("sections")
+    @classmethod
+    def complete_chapter(cls, value: list[LessonSection]) -> list[LessonSection]:
+        roles = {section.purpose for section in value}
+        examples = {"\n".join(section.lines).strip() for section in value if section.purpose == "worked_example"}
+        if not {"explanation", "takeaway"} <= roles or len(examples) < 2:
+            raise ValueError("Explain the concepts, work through different examples and summarize the takeaways")
+        return value
+
     def to_draft(self) -> GuidedLessonDraft:
-        theory = "\n\n".join(f"## {section.heading}\n\n" + "\n".join(section.lines) for section in self.sections)
+        parts = [f"# {self.title}", *(f"## {s.heading}\n\n" + "\n".join(s.lines) for s in self.sections)]
+        theory = "\n\n".join(parts)
         return GuidedLessonDraft(theory=theory, context=self.context, question=self.question,
                                  ready_for_practice=self.ready_for_practice)
+
+
+# A bare label starts a clause; "the previous result is ..." describes a given.
+_ANSWER_LABEL = (
+    r"(?:\bthe (?:correct )?(?:answer|result)|\b(?:правильный|верный|итоговый) (?:ответ|результат)"
+    r"|(?:^|(?<=[.!?;:,(\n]))[\s*`]*(?:answer|result|ответ|результат))\b"
+    r"(?:\s+(?:is|equals|равен|составляет|будет)\b)?[\s*`]*"
+    r"(?:[:=—–]|-\s)?[\s*`«\"'“]*"
+)
+
+
+class ContextExerciseOutput(StrictModel):
+    context: Text
+    prompt: Text
+    reference: Text
+
+    @model_validator(mode="after")
+    def keeps_reference_private(self):
+        answer = " ".join(self.reference.casefold().split()).rstrip(".!?").strip()
+        if not answer:
+            return self
+        # A copied phrase is revealing on its own. A number or word can legitimately
+        # occur among the givens, so only reject it when explicitly presented as the answer.
+        prefix = r"(?<!\w)" if len(answer.split()) > 1 else _ANSWER_LABEL
+        words = r"\s+".join(re.escape(word) for word in answer.split())
+        pattern = re.compile(prefix + words + r"(?!\w|[.,]\d)")
+        if any(pattern.search(field.casefold()) for field in (self.context, self.prompt)):
+            raise PydanticCustomError("context_reveals_answer", "Context or prompt discloses the reference answer")
+        return self
+
+    def to_draft(self) -> LessonDraft:
+        return LessonDraft(context=self.context, question=QuestionDraft(
+            kind="open", prompt=self.prompt, reference=self.reference,
+        ), ready_for_practice=True)
 
 
 class TopicPlan(StrictModel):

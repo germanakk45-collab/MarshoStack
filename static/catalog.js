@@ -9,6 +9,24 @@ const catalogTitle = document.title;
 let selected = null, enrolVersion = 0, routeVersion = 0, cleanup = null, view = "";
 let enrolAttempt = null;
 
+const themeKey = "marshostack:theme";
+function applyTheme(value) {
+  const dark = value === "dark";
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  $("theme-toggle").setAttribute("aria-pressed", String(dark));
+  document.querySelector("meta[name=theme-color]").content = dark ? "#181818" : "#f3f3f0";
+}
+let savedTheme;
+try { savedTheme = localStorage.getItem(themeKey); } catch {}
+applyTheme(savedTheme);
+$("theme-toggle").addEventListener("click", () => {
+  applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  try { localStorage.setItem(themeKey, document.documentElement.dataset.theme); } catch {}
+});
+window.addEventListener("storage", event => {
+  if (event.key === themeKey || event.key === null) applyTheme(event.newValue);
+});
+
 async function request(path, options) {
   const res = await fetch(path, options);
   const data = await res.json().catch(() => null);
@@ -136,7 +154,7 @@ form.addEventListener("submit", async event => {
   const submit = $("enrol-submit");
   if (submit.disabled) return;
   const version = enrolVersion;
-  const data = {source:"live", mode:form.elements.mode.value};
+  const data = {source:"live", mode:form.elements.mode.value, textbook:true};
   const entry = selected ? form.elements.entry.value : null;
   const input = !selected ? $("custom-goal") : entry === "experienced" ? $("experience") : null;
   if (input && !input.value.trim()) {

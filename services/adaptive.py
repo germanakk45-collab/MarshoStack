@@ -3,7 +3,7 @@ from secrets import SystemRandom
 from typing import Literal
 
 from schemas import (
-    BeginnerTurn, Choice, ClarifyTurn, GuidedLessonDraft, LessonDraft,
+    BeginnerTurn, Choice, ClarifyTurn, ContextExerciseOutput, GuidedLessonDraft, LessonDraft,
     Mode, PlanOnlyTurn, ProbeTurn, Question, QuestionDraft,
 )
 from services.llm import ProviderError, Tutor
@@ -133,10 +133,25 @@ def background(state: dict) -> dict:
 
 
 async def lesson(tutor: Tutor, state: dict, topic: dict, *,
-                 stage: Literal["check", "practice"], mode: Mode) -> LessonDraft:
+                 stage: Literal["check", "context", "practice"], mode: Mode) -> LessonDraft:
     learning = topic["learning"]
     prior = [event["card"] for event in state["transcript"] if event["kind"] == "card"
              and event["card"]["topic_id"] == topic["id"]]
+    prior_prompts = [card["prompt"] for card in prior]
+    if stage == "context":
+        if mode != "guided" or not learning.get("guided_theory"):
+            raise ProviderError("Для контекстного задания нужен уже показанный урок Guided.")
+        exercise = await tutor.generate(
+            "teacher", "Урок уже показан. Дай одно промежуточное упражнение с поддержкой: перенеси идею урока "
+            "в новую конкретную ситуацию. Это не самостоятельное испытание. Единственный источник знаний — "
+            "полный урок текущей темы. Прежние вопросы даны только для исключения повторов. Не добавляй методов, "
+            "терминов или слов, которых ученик не изучил. В context изложи ситуацию и все исходные данные, "
+            "в prompt попроси выполнить одно понятное действие. Дай эталон и критерии равноценного решения "
+            "только в reference. Не выдавай решение, подсказки или новый урок в context и prompt.",
+            ContextExerciseOutput, {"этап": stage, "режим": mode, "полный урок текущей темы": learning["guided_theory"],
+                                    "прежние вопросы": prior_prompts[-6:]},
+        )
+        return fresh_question(exercise.to_draft(), prior_prompts)
     recent = [{"role": event["role"], "text": event["text"]} for event in state["transcript"][-12:]
               if event["kind"] == "message" and event.get("channel") != "lesson"]
     schema = LessonDraft
@@ -153,14 +168,18 @@ async def lesson(tutor: Tutor, state: dict, topic: dict, *,
         if mode == "guided" and not learning.get("guided_theory"):
             schema = GuidedLessonDraft
             instruction = (
-                "Составь один законченный урок только по текущей теме, не короткий фрагмент. "
-                "Название уже есть в карте. Выдели смысловые разделы, "
-                "разъясни термины и принцип работы, приведи конкретный пример и пошагово разбери его. "
-                "Если полезно, добавь типичные ошибки, таблицу или блок кода; кратко закрепи главное. "
-                "Не растягивай и не урезай урок до шаблонного числа разделов. Для новичка введи все нужные "
-                "термины и не предполагай опыта в предмете; известные смежные навыки не переучивай. "
-                "Урок должен сам дать ученику инструменты для проверки и практики. Не вставляй проверочные вопросы "
-                "в текст урока: приложение покажет question только после урока. "
+                "Напиши законченную главу учебника по текущей теме с точным академическим названием. "
+                "Свяжи абзацы: дай определения при первом употреблении понятий, объясни принцип, почему он "
+                "работает и когда применим. Подробно разбери несколько разных примеров: от исходных данных "
+                "через ход рассуждений до результата. Где уместно, покажи типичную ошибку, её причину и "
+                "исправление. Заверши главу выводами, которые помогут применить изученное. Структуру и глубину "
+                "выбирай по предмету и уровню ученика; известное не переучивай. Для программирования покажи "
+                "рабочий код в ограждённых блоках Markdown с языком, отдельно укажи вывод или наблюдаемый "
+                "результат и объясни его. Для иностранного языка покажи произношение новых слов или фраз, "
+                "разъясни грамматику на изученной лексике, приведи примеры с переводом; используй таблицы "
+                "для сопоставления форм или слов и значений там, где это помогает. Не переноси эти форматы "
+                "на несвязанные дисциплины. Ученик должен решить проверку и практику, опираясь на сам урок. "
+                "Не вставляй вопросы в главу: приложение покажет question после неё. "
             )
         elif mode == "guided":
             instruction = (
@@ -195,6 +214,10 @@ async def lesson(tutor: Tutor, state: dict, topic: dict, *,
         valid = mode != "discovery" or (result.theory and result.context and result.question.kind == "open")
     if not valid:
         raise ProviderError("Модель вернула неподходящий тип задания. Попробуйте ещё раз.")
-    if result.question.prompt.casefold() in {item["prompt"].casefold() for item in prior}:
+    return fresh_question(result, prior_prompts)
+
+
+def fresh_question(result: LessonDraft, prior_prompts: list[str]) -> LessonDraft:
+    if result.question.prompt.casefold() in {prompt.casefold() for prompt in prior_prompts}:
         raise ProviderError("Модель повторила прежнее задание. Попробуйте ещё раз.")
     return result

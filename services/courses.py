@@ -36,15 +36,20 @@ def authored_card(state, topic, learning, practice, new_card, *, reinforcement=F
         index, variant = eligible[0]
         learning["practice_index"] = index + 1
     guided = not practice and state["mode"] == "guided"
+    textbook = state.get("textbook") and "check" in level and "lesson" in level
+    stage = "practice" if practice else learning["stage"]
+    if textbook and guided and stage == "check":
+        variant = level["check"]
     first = guided and not learning.get("guided_theory")
     if first:
-        learning["guided_theory"] = level["theory"]
+        learning["guided_theory"] = level["lesson"] if textbook else level["theory"]
     question = Question(prompt=variant["prompt"], kind="open", options=[], reference=variant["reference"], correct_id=None)
     return new_card(question, "practice" if practice else "study", topic_id=topic["id"],
                     main_practice=practice and not reinforcement, mode="guided" if guided else "discovery", ready_for_practice=True,
-                    context=variant["context"], origin="prepared", answers=variant["answers"],
-                    hint_bank=variant["hints"], theory=None if first or practice else level["theory"],
-                    full_lesson=level["theory"] if first else None)
+                    context=variant.get("context"), origin="prepared", answers=variant["answers"],
+                    hint_bank=variant["hints"], theory=None if first or practice or guided and textbook else level["theory"],
+                    stage=stage if textbook and (guided or practice) else None,
+                    full_lesson=learning["guided_theory"] if first else None)
 
 
 def delivered_topics(state):
@@ -73,7 +78,7 @@ def delivered_topics(state):
         last_study = card.get("topic_id")
         if last_study and card.get("mode") == "guided" and card.get("theory"):
             history.setdefault(last_study, []).append(card["theory"])
-        if last_study and card["kind"] == "practice" and card["id"] not in seen:
+        if last_study and (card["kind"] == "practice" or card.get("stage") in {"check", "context"}) and card["id"] not in seen:
             seen.add(card["id"])
             exercises.setdefault(last_study, []).append({"prompt": card["prompt"], "context": card.get("context")})
 
@@ -94,4 +99,10 @@ def delivered_topics(state):
         yield {"id": t["id"], "title": t["title"], "summary": t["summary"], "requires": t["requires"],
                "status": "mastered" if t["material"] else "active" if t["id"] == state["current"] else "unseen",
                "material": mastered,
-               "notebook": note, "note_tasks": exercises.get(t["id"], [])}
+               "notebook": note, "note_tasks": exercises.get(t["id"], []),
+               "blocks": [b for b in public_blocks(state) if b.get("topic_id") == t["id"]]}
+
+
+def public_blocks(state):
+    fields = ("id", "topic_id", "kind", "title", "body", "prompt", "feedback", "resolved")
+    return [{k: b[k] for k in fields if k in b} for b in state.get("learning_blocks", [])]

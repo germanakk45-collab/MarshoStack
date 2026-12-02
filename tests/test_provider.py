@@ -14,7 +14,26 @@ from pydantic import ValidationError
 import schemas
 from main import create_app
 from schemas import ChoiceDraft, Hint, RouteDraft
+from services import adaptive
 from services.llm import ProviderError, Tutor
+
+
+def textbook_wire():
+    return {
+        "title": "Вывод строк в Python",
+        "sections": [
+            {"purpose": "explanation", "heading": "Вызов функции",
+             "lines": ["`print` выводит строку. Кавычки ограничивают текст и не выводятся."]},
+            {"purpose": "worked_example", "heading": "Приветствие",
+             "lines": ["```python", "print('Привет')", "```", "", "Результат: `Привет`."]},
+            {"purpose": "worked_example", "heading": "Пробелы",
+             "lines": ["```python", "print('А Б')", "```", "", "Результат: `А Б` — пробел внутри строки сохранён."]},
+            {"purpose": "takeaway", "heading": "Что запомнить",
+             "lines": ["Вывод содержит символы строки, а не её кавычки."]},
+        ],
+        "context": None, "ready_for_practice": True,
+        "question": {"kind": "open", "prompt": "Что выведет print('Мир')?", "reference": "Мир.", "options": []},
+    }
 
 
 class ProviderContract(unittest.IsolatedAsyncioTestCase):
@@ -169,22 +188,11 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_openrouter_guided_wire_does_not_depend_on_newlines_inside_strings(self):
         requests = []
-        fields = {"question": {"kind": "open", "prompt": "Как это работает?", "reference": "Оцени рассуждение."},
-                  "ready_for_practice": True}
 
         def responder(request):
             payload = json.loads(request.content)
             requests.append(payload)
-            properties = payload["response_format"]["json_schema"]["schema"]["properties"]
-            if "sections" in properties:
-                # The provider can return every individual string on a single line.
-                content = fields | {"sections": [
-                    {"heading": "Вывод на экран", "lines": ["`print` показывает значение.", "",
-                                                          "```python", "print(2)", "```"]},
-                    {"heading": "Разбор", "lines": ["В этом примере программа выведет число 2."]},
-                ]}
-            else:
-                content = fields | {"theory": "## Вывод на экран `print` показывает значение. ## Разбор Пример."}
+            content = textbook_wire()
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
                 "message": {"content": json.dumps(content, ensure_ascii=False)}}]})
 
@@ -196,10 +204,15 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
             tutor.client = client
             lesson = await tutor.generate("teacher", "Составь урок.", schemas.GuidedLessonDraft, {})
         self.assertEqual(len(requests), 1)
-        self.assertEqual(lesson.theory, "## Вывод на экран\n\n`print` показывает значение.\n\n"
-                         "```python\nprint(2)\n```\n\n## Разбор\n\nВ этом примере программа выведет число 2.")
+        wire = requests[0]["response_format"]["json_schema"]
+        self.assertTrue(wire["strict"])
+        self.assertIn("title", wire["schema"]["required"])
+        self.assertTrue(lesson.theory.startswith("# Вывод строк в Python\n\n## Вызов функции\n\n"))
+        self.assertIn("```python\nprint('Привет')\n```\n\nРезультат: `Привет`.", lesson.theory)
+        self.assertIn("```python\nprint('А Б')\n```\n\nРезультат: `А Б`", lesson.theory)
+        self.assertTrue(lesson.theory.endswith("Вывод содержит символы строки, а не её кавычки."))
         self.assertIsNone(lesson.context)
-        self.assertEqual(lesson.question.prompt, "Как это работает?")
+        self.assertEqual(lesson.question.prompt, "Что выведет print('Мир')?")
 
     async def test_openrouter_corrects_invalid_content_once_without_echoing_it(self):
         requests = []
@@ -223,6 +236,140 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]["response_format"], requests[1]["response_format"])
         self.assertNotEqual(requests[0]["messages"][0]["content"], requests[1]["messages"][0]["content"])
         self.assertNotIn("PRIVATE_FIXTURE_NOT_FOR_LOG", repr(requests[1]) + "\n".join(logs.output))
+
+    async def test_language_chapter_repairs_reused_example_and_preserves_pronunciation_table(self):
+        examples = [
+            {"purpose": "worked_example", "heading": "Представление",
+             "lines": ["Говорю о себе: выбираю `am`. **I am Sam.** — Я Сэм."]},
+            {"purpose": "worked_example", "heading": "Знакомство",
+             "lines": ["Обращаюсь к собеседнику: выбираю `are`. **You are Kim.** — Ты Ким."]},
+        ]
+        sections = [{"purpose": "explanation", "heading": "Форма зависит от лица",
+                     "lines": ["В настоящем времени форма связки `be` зависит от подлежащего.", "",
+                               "| Форма | Произношение |", "| --- | --- |", "| am | /æm/ |", "| are | /ɑː/ |"]},
+                    *examples, {"purpose": "takeaway", "heading": "Как выбрать форму",
+                                "lines": ["Сначала определите лицо: после `I` ставят `am`, после `you` — `are`."]}]
+        lesson = {"title": "Личные формы английского глагола be", "sections": sections, "context": None,
+                  "question": {"kind": "open", "prompt": "Как представится Ник?", "reference": "I am Nick.",
+                               "options": []}, "ready_for_practice": True}
+        repeated = [sections[0], examples[0], examples[1] | {"lines": examples[0]["lines"]}, sections[-1]]
+        replies = iter([lesson | {"sections": repeated}, lesson])
+
+        def responder(request):
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps(next(replies), ensure_ascii=False)}}]})
+
+        with patch("services.llm.load_dotenv"), patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                "MARSHO_LLM_MODEL": "test", "MARSHO_LLM_KEY": "fixture"}, clear=True):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            result = await tutor.generate("teacher", "Составь главу.", schemas.GuidedLessonDraft, {})
+        self.assertIn("| Форма | Произношение |\n| --- | --- |\n| am | /æm/ |\n| are | /ɑː/ |", result.theory)
+        self.assertIn("**I am Sam.** — Я Сэм.", result.theory)
+        self.assertIn("**You are Kim.** — Ты Ким.", result.theory)
+
+    def test_context_exercise_rejects_explicit_giveaways_in_either_visible_field(self):
+        for field, text, reference in (
+            ("context", "Starting count is 4. The result is 6.", "6"),
+            ("prompt", "How many are left? Answer: **six**.", "six"),
+            ("context", "Сначала было четыре. Результат равен 6.", "6"),
+            ("context", "Начальное число — 4.\n**Ответ:** `6`.", "6"),
+            ("prompt", "How many are left (answer: 6)?", "6"),
+            ("prompt", "Назови число. Правильный ответ — «шесть».", "шесть"),
+            ("context", "At the meeting Sam says: “Good morning, Anna!”", "Good morning, Anna!"),
+            ("prompt", "Объясни, почему здесь «ДОБРОЕ   УТРО».", "Доброе утро."),
+        ):
+            with self.subTest(field=field, text=text), self.assertRaises(ValidationError):
+                schemas.ContextExerciseOutput.model_validate(
+                    {"context": "Прочитай условие.", "prompt": "Как решить?", "reference": reference, field: text})
+
+    def test_context_exercise_accepts_common_tokens_in_givens(self):
+        for context, prompt, reference in (
+            ("Starting count is 6. Double it, then halve it.", "What is the result?", "6"),
+            ("The stored result is 16. Subtract ten.", "What is the new result?", "6"),
+            ("The previous result is 6. Multiply it by one.", "What is the new result?", "6"),
+            ("Result: 6.5 before rounding.", "Round down to an integer.", "6"),
+            ("Result: -6 before removing the sign.", "Give its absolute value.", "6"),
+            ("Исходный результат: 6.5. Округли вниз.", "Чему равен результат?", "6"),
+            ("Anna says hello. It is morning.", "How do you greet Anna?", "Good morning, Anna!"),
+            ("Даны слова «ты» и «вы».", "Выбери вежливое обращение.", "вы"),
+        ):
+            with self.subTest(context=context):
+                draft = schemas.ContextExerciseOutput(context=context, prompt=prompt, reference=reference).to_draft()
+                self.assertEqual(draft.question.reference, reference)
+
+    async def test_openrouter_repairs_context_giveaway_or_reports_why_it_cannot_be_used(self):
+        good = {"context": "Starting count is 4. Add 2.", "prompt": "What is the new count?", "reference": "6"}
+        bad = good | {"context": "Starting count is 4. The result is 6."}
+        replies = iter([bad, good, bad, bad])
+        requests = []
+
+        def responder(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps(next(replies))}}]})
+
+        with patch("services.llm.load_dotenv"), patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                "MARSHO_LLM_MODEL": "test", "MARSHO_LLM_KEY": "fixture"}, clear=True):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            topic = {"id": "t1", "learning": {"guided_theory": "Addition increases a count."}}
+            state = {"transcript": []}
+            result = await adaptive.lesson(tutor, state, topic, stage="context", mode="guided")
+            self.assertEqual(result.context, good["context"])
+            with self.assertRaisesRegex(ProviderError, "раскры"):
+                await adaptive.lesson(tutor, state, topic, stage="context", mode="guided")
+        self.assertEqual(len(requests), 4)
+        repair = requests[1]["messages"][0]["content"].removeprefix(requests[0]["messages"][0]["content"])
+        self.assertIn("reference", repair)
+        self.assertNotIn(bad["context"], repair)
+
+    async def test_context_exercise_uses_only_delivered_theory_and_repairs_a_missing_scenario(self):
+        body = {"context": "На табло нужно показать название «Север».", "prompt": "Какую строку напишете?",
+                "reference": "print('Север'); допустимы двойные кавычки."}
+        requests = []
+
+        def responder(request):
+            requests.append(json.loads(request.content))
+            result = body if len(requests) > 1 else body | {"context": ""}
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps(result, ensure_ascii=False)}}]})
+
+        delivered = "## Вывод строк\n\n`print('Мир')` выводит слово Мир без кавычек."
+        topic = {"id": "t1", "title": "Вывод строк", "summary": "FUTURE_SCOPE", "material": None,
+                 "learning": {"guided_theory": delivered, "material": [], "attempts": []}}
+        previous = "Что появится на экране?"
+        state = {"goal": "UNTAUGHT_GOAL", "topics": [topic], "clarifications": [], "observations": [],
+                 "transcript": [{"kind": "message", "role": "user", "text": "OFF_TOPIC"},
+                                {"kind": "card", "card": {"topic_id": "t1", "prompt": previous, "theory": None,
+                                                         "context": "PREVIOUS_CASE"}}]}
+        with patch("services.llm.load_dotenv"), patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                "MARSHO_LLM_MODEL": "test", "MARSHO_LLM_KEY": "fixture"}, clear=True):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            draft = await adaptive.lesson(tutor, state, topic, stage="context", mode="guided")
+            self.assertEqual(len(requests), 2)
+            self.assertIsInstance(draft, schemas.LessonDraft)
+            self.assertIsNone(draft.theory)
+            self.assertEqual(draft.context, body["context"])
+            self.assertEqual((draft.question.kind, draft.question.reference), ("open", body["reference"]))
+            self.assertEqual(draft.question.prompt, body["prompt"])
+            data = requests[0]["messages"][1]["content"]
+            self.assertIn(delivered, json.loads(data).values())
+            self.assertIn(previous, data)
+            for unrelated in ("FUTURE_SCOPE", "UNTAUGHT_GOAL", "OFF_TOPIC", "PREVIOUS_CASE"):
+                self.assertNotIn(unrelated, data)
+            self.assertEqual(requests[0]["response_format"], requests[1]["response_format"])
+            state["transcript"][-1]["card"]["prompt"] = body["prompt"]
+            with self.assertRaisesRegex(ProviderError, "повторила"):
+                await adaptive.lesson(tutor, state, topic, stage="context", mode="guided")
+            topic["learning"]["guided_theory"] = None
+            with self.assertRaises(ProviderError):
+                await adaptive.lesson(tutor, state, topic, stage="context", mode="guided")
+            self.assertEqual(len(requests), 3)
 
     async def test_openrouter_does_not_retry_limited_or_incomplete_transport_results(self):
         replies = [
@@ -251,9 +398,7 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
 
     async def test_exhausted_guided_repair_keeps_the_plan_and_commits_one_lesson_on_recovery(self):
         requests = []
-        sectioned = {"sections": [{"heading": "Начало", "lines": ["Пояснение с примером."]}],
-                     "question": {"kind": "open", "prompt": "Почему?", "reference": "Проверка понимания."},
-                     "ready_for_practice": True}
+        sectioned = textbook_wire()
 
         def responder(request):
             name = json.loads(request.content)["response_format"]["json_schema"]["name"]
@@ -265,7 +410,8 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
                     {"title": "Первый шаг", "summary": "Понятие и применение.", "requires": []},
                 ]}}
             elif requests.count("GuidedLessonDraft") <= 2:
-                content = sectioned | {"sections": []}
+                # Schema-shaped but missing the second worked example.
+                content = sectioned | {"sections": [sectioned["sections"][i] for i in (0, 1, 3)]}
             else:
                 content = sectioned
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop",

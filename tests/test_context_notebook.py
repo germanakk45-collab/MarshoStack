@@ -1,6 +1,7 @@
 import re
 import unittest
 
+from services.course_content import COURSES
 from services.courses import delivered_topics
 from services.notes import notebook_markdown
 
@@ -17,6 +18,37 @@ def lesson(body, title="Переменные"):
 
 
 class NotebookExportTests(unittest.TestCase):
+    def test_course_blocks_export_with_or_without_topics_and_do_not_repeat_topic_blocks(self):
+        general = {"id": "b1", "topic_id": None, "title": "Общий вопрос", "body": "Вводное пояснение",
+                   "prompt": "Что следует дальше?", "feedback": "Порядок указан верно", "reference": "Закрытый ключ"}
+        specific = {"id": "b2", "topic_id": "t1", "title": "Пример главы", "body": "Материал главы"}
+        for with_topic in (False, True):
+            with self.subTest(with_topic=with_topic):
+                data = lesson("Основной материал")
+                data["learning_blocks"] = [general]
+                if with_topic:
+                    data["topics"][0]["blocks"] = [specific]
+                    data["learning_blocks"].append(specific)
+                else:
+                    data["topics"] = []
+                result = notebook_markdown(data)
+                for field in ("title", "body", "prompt", "feedback"):
+                    self.assertIn(general[field], result)
+                self.assertEqual(result.count(specific["body"]), int(with_topic))
+                for private in (general["reference"], data["goal"], "Личный ответ"):
+                    self.assertNotIn(private, result)
+
+    def test_each_authored_chapter_exports_with_its_paragraphs_tables_and_code_intact(self):
+        for course in COURSES.values():
+            for level in course["levels"]:
+                with self.subTest(title=level["title"]):
+                    body = level["lesson"]
+                    result = notebook_markdown(lesson(body, level["title"]))
+                    # The exporter may pad literal examples with blank lines.
+                    normalized = re.sub(r"\n{3,}", "\n\n", result)
+                    self.assertTrue(body in normalized, "Chapter Markdown changed during export")
+                    self.assertEqual(result.count("```"), body.count("```"))
+
     def test_export_uses_no_intake_or_chat_metadata(self):
         result = notebook_markdown(lesson("Прочитанный урок"))
         self.assertNotIn("Личная цель", result)

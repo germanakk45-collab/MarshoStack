@@ -10,7 +10,10 @@ const cardNames = {
   diagnostic: "Диагностика", study: "Проверка понимания", practice: "Практика", review: "Повторение",
 };
 const levelNames = {active: "Текущий", mastered: "Пройден", unseen: "Впереди"};
-const toolNames = {ask: "Вопрос наставнику", notes: "Конспект", battle: "Knowledge Battle", review: "Повторение"};
+const toolNames = {notes: "Конспект", battle: "Knowledge Battle", review: "Повторение"};
+const stageNames = {check: "Проверка понимания", context: "Задача в контексте", practice: "Самостоятельная практика"};
+const blockNames = {explanation: "Объяснение", example: "Пример", exercise: "Упражнение",
+  feedback: "Разбор", route: "Маршрут", question: "Вопрос"};
 const number = i => String(i).padStart(2, "0");
 const eyebrow = text => el("p", "eyebrow folio-label", text);
 const muted = text => el("p", "muted body-6", text);
@@ -33,13 +36,17 @@ function feedback(parent, data) {
   parent.append(box);
 }
 
-function messages(parent, items) {
-  for (const msg of items || []) {
-    const row = el("article", "tool-message");
-    const learner = msg.role === "learner" || msg.role === "user";
-    row.dataset.role = learner ? "learner" : "tutor";
-    row.append(eyebrow(learner ? "Вы" : "Наставник"), rich(msg.text));
-    parent.append(row);
+function battleRounds(parent, items) {
+  const [thesis, ...turns] = items;
+  block(parent, "Тезис для дискуссии", thesis?.text, "battle-thesis");
+  for (let i = 0; i < turns.length; i += 2) {
+    const previous = i + 2 < turns.length;
+    const round = el(previous ? "details" : "section", "battle-round");
+    const title = `Раунд ${i / 2 + 1}`;
+    round.append(previous ? el("summary", "title-3", title) : eyebrow(title));
+    block(round, "Аргумент", turns[i].text, "battle-argument");
+    block(round, "Контраргумент", turns[i + 1]?.text, "battle-counterargument");
+    parent.append(round);
   }
 }
 
@@ -105,6 +112,12 @@ export async function mountCourse(sessionId, host) {
     control(label, kind, () => act(kind, extra, done), primary);
   const find = id => state.topics.find(t => t.id === id);
   const mastered = () => state.topics.filter(t => t.status === "mastered");
+  const activeTopic = () => state.battle?.open ? state.battle.topic_id :
+    state.review?.card?.topic_id || state.card?.topic_id || state.current ||
+    (state.phase === "complete" ? state.topics.at(-1)?.id : null);
+  const blocksFor = id => find(id)?.blocks ?? (state.learning_blocks || []).filter(b => (b.topic_id ?? null) === (id ?? null));
+  let recentIds = [];
+  let demoReply;
 
   function paintNotice() {
     (dialog.open ? dialog : root).append(announcement, notice);
@@ -143,7 +156,19 @@ export async function mountCourse(sessionId, host) {
       if (!live()) return;
       if (next.id !== sessionId || !Number.isInteger(next.revision) ||
           (state && next.revision < state.revision)) throw new Error("Состояние занятия изменилось.");
+      const previous = state;
       state = next;
+      demoReply = null;
+      if (body?.kind === "ask") {
+        const before = new Set((previous.learning_blocks || []).map(b => b.id));
+        const reply = next.mentor_messages?.slice(previous.mentor_messages?.length || 0)
+          .findLast(m => m.role === "tutor")?.text;
+        // A repeated request can return an existing block without appending a new record.
+        recentIds = (next.learning_blocks || []).filter(b => !before.has(b.id) ||
+          reply?.includes([b.title, b.body, b.prompt].filter(Boolean).join("\n\n"))).map(b => b.id);
+        if (next.source === "demo" && !recentIds.length) demoReply = reply;
+      } else if (body?.kind === "block_answer") recentIds = [body.item_id];
+      else recentIds = [];
       refreshRequired = false;
       if (body && done) done();
       if (body?.kind.startsWith("review_") && !next.review.card && next.review.feedback) tool = "review";
@@ -151,7 +176,10 @@ export async function mountCourse(sessionId, host) {
         message: "Запрос по этому занятию ещё выполняется.", label: "Обновить занятие", retry: load,
       };
       render();
-      if (body && !dialog.open) view.querySelector(".reading h2")?.focus();
+      if (body && !dialog.open) {
+        const result = ["ask", "block_answer"].includes(body.kind) && view.querySelector(".learning-desk h3");
+        (result || view.querySelector(".reading h2"))?.focus();
+      }
     } catch (error) {
       if (!live()) return;
       const provider = error.status === 502 || error.status === 503 || error.status === 504;
@@ -214,7 +242,7 @@ export async function mountCourse(sessionId, host) {
   }
 
   function editor(parent, {key, label, cta, kind, extra = {}, cardId, rows = 4, done}) {
-    const form = el("form", "stage-form solution-form");
+    const form = el("form", `stage-form ${kind === "ask" ? "request-form" : "solution-form"}`);
     const field = el("textarea");
     field.name = "answer";
     field.rows = rows;
@@ -248,6 +276,50 @@ export async function mountCourse(sessionId, host) {
     parent.append(form);
   }
 
+  function learningBlock(item) {
+    const section = el("article", "learning-block");
+    section.dataset.blockId = item.id;
+    section.dataset.kind = item.kind;
+    const title = el("h3", "title-3", item.title || blockNames[item.kind]);
+    title.tabIndex = -1;
+    section.append(eyebrow(blockNames[item.kind] || "Материал"), title);
+    if (item.body) section.append(rich(item.body));
+    if (item.prompt && item.prompt !== item.body) section.append(rich(item.prompt, "card-prompt"));
+    if (item.feedback) block(section, "Разбор ответа", item.feedback, "stage-feedback");
+    if (["exercise", "question"].includes(item.kind) && !item.resolved) {
+      editor(section, {key:`block:${item.id}`, label:"Ответ на этот материал", cta:"Отправить ответ",
+        kind:"block_answer", extra:{item_id:item.id}, rows:2});
+    }
+    return section;
+  }
+
+  function requestArea() {
+    const area = el("section", "learning-desk");
+    area.setAttribute("aria-label", "Запрос к ИИ");
+    const topicId = activeTopic();
+    editor(area, {key:"ask", label:"Что хотите разобрать с ИИ?", cta:"Отправить запрос",
+      kind:"ask", extra:{educational:true, ...(topicId && {topic_id:topicId})}, rows:2});
+    area.querySelector("textarea").placeholder = "Например, попросите другой пример или упражнение";
+    if (state.source !== "demo") providerNote(area);
+    if (demoReply) {
+      block(area, "Справка по демо", demoReply, "demo-reference");
+      area.querySelector(".demo-reference h3").tabIndex = -1;
+    }
+    const active = blocksFor(topicId);
+    const fresh = (state.learning_blocks || []).filter(b => recentIds.includes(b.id));
+    const visible = fresh.length ? fresh : active.slice(-2).reverse();
+    for (const id of new Set(visible.map(b => b.topic_id))) {
+      const section = el("section", "topic-material");
+      section.dataset.topicId = id || "";
+      section.append(eyebrow(find(id)?.title || "Материалы курса"));
+      for (const item of visible.filter(b => b.topic_id === id)) section.append(learningBlock(item));
+      if (id && blocksFor(id).length > section.querySelectorAll(".learning-block").length)
+        section.append(toolButton("Все материалы темы", "chapter", id));
+      area.append(section);
+    }
+    return area;
+  }
+
   function heading(parent, label, title) {
     const h = el("h2", "stage-title", title);
     h.tabIndex = -1;
@@ -255,7 +327,7 @@ export async function mountCourse(sessionId, host) {
   }
   function cardStage(parent, card) {
     const review = card.kind === "review";
-    const title = cardNames[card.kind] || "Задание";
+    const title = stageNames[card.stage] || cardNames[card.kind] || "Задание";
     const topic = find(card.topic_id);
     const target = {item_id: card.id};
     parent.dataset.cardId = card.id;
@@ -278,7 +350,7 @@ export async function mountCourse(sessionId, host) {
         parent.append(rich(intro.text, "probe-context"));
       }
     }
-    block(parent, "Идея и пример", card.theory, "card-theory");
+    if (card.stage !== "context") block(parent, "Идея и пример", card.theory, "card-theory");
     block(parent, "Условие", card.context, "card-context");
     parent.append(rich(card.prompt, "card-prompt"));
     if (!card.revealed) feedback(parent, review ? state.review.feedback : state.feedback);
@@ -309,15 +381,16 @@ export async function mountCourse(sessionId, host) {
         });
       }
       actions.append(action("Не знаю", review ? "review_unknown" : "unknown", target));
-      const limit = card.hint_limit ?? (card.mode === "discovery" ? 3 : 0);
+      const hintsAvailable = card.mode === "discovery" || card.stage === "context";
+      const limit = card.hint_limit ?? (hintsAvailable ? 3 : 0);
       const used = card.hints?.length || 0;
-      if (!review && card.mode === "discovery" && limit > 0) {
+      if (!review && hintsAvailable && limit > 0) {
         const b = control(used < limit ? `Подсказка ${used + 1}/${limit}` : `Подсказки использованы: ${used}/${limit}`,
           "hint", () => act("hint", {...target, answer: drafts.get(card.id) || ""}));
         if (used >= limit) b.dataset.unavailable = "true";
         actions.append(b);
       }
-      if (card.kind === "study" && card.mode === "discovery") {
+      if (card.kind === "study" && card.mode === "discovery" && card.stage !== "context") {
         actions.append(action("Объясните тему", "show_theory", target));
       }
       if (state.adaptive && ["study", "practice"].includes(card.kind)) actions.append(action("Показать решение", "reveal", target));
@@ -352,7 +425,7 @@ export async function mountCourse(sessionId, host) {
       const battle = state.battle;
       heading(parent, find(battle.topic_id)?.title || "Дискуссия", "Knowledge Battle");
       parent.append(muted(battle.source === "live" ? "Дискуссия с ИИ" : "Дискуссия по готовому сценарию"));
-      messages(parent, battle.messages);
+      battleRounds(parent, battle.messages);
       if (battle.messages.length < 13) editor(parent, {
         key: "battle", label: "Ваш аргумент", cta: "Ответить", kind: "battle_reply",
       });
@@ -376,12 +449,14 @@ export async function mountCourse(sessionId, host) {
       parent.append(modeControls(true));
     } else if (state.phase === "learning") {
       const reading = state.next_step === "check" && state.current_theory;
-      heading(parent, reading ? "Теория" : "Следующий шаг", current?.title || "Продолжить обучение");
+      const recap = state.next_step === "practice" && state.feedback;
+      heading(parent, reading ? "Теория" : recap ? "Разбор решения" : stageNames[state.next_step] || "Следующий шаг",
+        current?.title || "Продолжить обучение");
       feedback(parent, state.feedback);
       if (reading) parent.append(rich(state.current_theory, "stage-theory"));
       else if (current?.summary) parent.append(muted(current.summary));
       if (state.next_step === "practice") block(parent, "Предстоящая практика", current?.practice_prompt);
-      const next = {check: "Проверить понимание", practice: "Открыть практику"};
+      const next = {check: "Проверить понимание", context: "Перейти к задаче в контексте", practice: "Открыть практику"};
       const actions = group();
       actions.append(action(next[state.next_step] || "Продолжить обучение", "next", {}, true));
       parent.append(actions);
@@ -440,10 +515,13 @@ export async function mountCourse(sessionId, host) {
     banner.append(meta);
     const grid = el("div", "stage-grid");
     const reading = el("article", "reading");
-    reading.dataset.stage = state.battle?.open ? "battle" : state.review?.card?.kind || state.card?.kind ||
-      (state.phase === "learning" && state.next_step === "check" && state.current_theory ? "theory" : state.phase);
+    reading.dataset.stage = state.battle?.open ? "battle" : state.review?.card?.kind || state.card?.stage || state.card?.kind ||
+      (state.phase === "learning" && state.next_step === "check" && state.current_theory ? "theory" :
+        state.phase === "learning" && state.next_step === "practice" && state.feedback ? "feedback" : state.phase);
     courseStage(reading);
-    grid.append(levelMap(), reading);
+    const workspace = el("div", "stage-workspace");
+    workspace.append(requestArea(), reading);
+    grid.append(levelMap(), workspace);
     const tools = el("aside", "stage-tools");
     tools.setAttribute("aria-label", "Инструменты занятия");
     tools.append(eyebrow("Инструменты занятия"));
@@ -472,6 +550,7 @@ export async function mountCourse(sessionId, host) {
       item.append(rich(task.prompt));
       parent.append(item);
     }
+    for (const item of blocksFor(topic.id)) parent.append(learningBlock(item));
   }
   function providerNote(parent) {
     const hint = el("p", "muted provider-note");
@@ -499,27 +578,32 @@ export async function mountCourse(sessionId, host) {
       if (topic.status === "unseen") {
         const required = topic.requires.map(id => find(id)?.title).filter(Boolean);
         body.append(muted(required.length ? `Сначала пройдите: ${required.join(", ")}.` : "Этот уровень откроется позже по маршруту."));
-      } else if (!notes(topic) && !topic.note_tasks?.length) body.append(muted("Материалы появятся по ходу занятия."));
+      } else if (!notes(topic) && !topic.note_tasks?.length && !blocksFor(topic.id).length) body.append(muted("Материалы появятся по ходу занятия."));
       if (topic.status === "mastered") {
         if (state.card || state.review?.card || state.battle?.open) body.append(muted("Для новой практики завершите текущее задание."));
         else body.append(action("Открыть практику", "practice", {topic_id: topic.id}, true, closeTool));
       }
-    } else if (tool === "ask") {
-      body.append(muted(state.source === "demo" ? "В демо доступны только реплики готового сценария." :
-        "Наставник отвечает на вопросы по этому занятию."));
-      if (state.source !== "demo") providerNote(body);
-      messages(body, state.mentor_messages);
-      editor(body, {key: "ask", label: "Ваш вопрос", cta: "Спросить наставника", kind: "ask", rows: 3});
     } else if (tool === "notes") {
-      const saved = state.topics.filter(t => notes(t) || t.note_tasks?.length);
-      if (!saved.length) body.append(muted("Здесь появятся материалы и задания, которые вы уже открыли."));
+      const saved = state.topics.filter(t => notes(t) || t.note_tasks?.length || blocksFor(t.id).length);
+      const general = blocksFor(null);
+      if (!saved.length && !general.length) body.append(muted("Здесь появятся материалы и задания, которые вы уже открыли."));
+      const openChapters = new Set(Array.from(dialog.querySelectorAll("details[open]"), d => d.dataset.topicId));
+      if (general.length) {
+        const section = el("details", "notebook-chapter");
+        section.dataset.topicId = "";
+        section.open = openChapters.has("");
+        section.append(el("summary", "title-3", "Материалы курса"), ...general.map(learningBlock));
+        body.append(section);
+      }
       for (const t of saved) {
         const section = el("details", "notebook-chapter");
+        section.dataset.topicId = t.id;
+        section.open = openChapters.has(t.id);
         section.append(el("summary", "title-3", t.title));
         chapterBody(section, t, false);
         body.append(section);
       }
-      if (saved.length) {
+      if (saved.length || general.length) {
         const link = el("a", "action quiet notebook-export", "Скачать конспект");
         link.href = `${path}/notebook.md`;
         link.download = "";

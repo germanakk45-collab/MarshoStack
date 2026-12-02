@@ -67,6 +67,7 @@ const types = {".html":"text/html; charset=utf-8", ".css":"text/css", ".js":"tex
     await mounted();
     assert.equal(posts[0].course_id, "python");
     assert.equal(posts[0].course_entry, "experienced");
+    assert.equal(posts[0].textbook,true);
     assert.match(posts[0].goal,/Умею читать условия/);
     assert.match(posts[0].goal,/Python/);
     assert.doesNotMatch(posts[0].goal,/с нуля/i);
@@ -108,7 +109,7 @@ const types = {".html":"text/html; charset=utf-8", ".css":"text/css", ".js":"tex
     const {request_id, ...custom} = posts[5];
     assert.match(request_id, requestId);
     assert.notEqual(request_id,posts[4].request_id,"Reopening the drawer starts a fresh attempt");
-    assert.deepEqual(custom,{source:"live",mode:"guided",goal});
+    assert.deepEqual(custom,{source:"live",mode:"guided",textbook:true,goal});
     // Leave while the next mount is waiting; its result must never replace the catalog.
     await page.evaluate(() => { window.holdMount = true; location.hash = "course/00000000-0000-4000-8000-000000000002"; });
     await page.waitForFunction(()=>typeof window.releaseMount === "function");

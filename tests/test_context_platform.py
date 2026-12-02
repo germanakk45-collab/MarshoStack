@@ -25,9 +25,9 @@ class ContextPlatform(unittest.TestCase):
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)
 
-    def start(self, entry="beginner", mode="discovery"):
+    def start(self, entry="beginner", mode="discovery", **extra):
         r = self.client.post("/api/lessons", json={"source": "live", "goal": "Испанский в поездке",
-                             "course_id": "spanish", "course_entry": entry, "mode": mode})
+                             "course_id": "spanish", "course_entry": entry, "mode": mode, **extra})
         self.assertEqual(r.status_code, 201, r.text)
         self.state = r.json()
         self.path = "/api/lessons/" + self.state["id"]
@@ -101,6 +101,79 @@ class ContextPlatform(unittest.TestCase):
         self.assertEqual(self.state["topics"][1]["status"], "active")
         self.assertTrue(self.state["topics"][0]["note_tasks"])
         self.assertIn(level["practice"][0]["prompt"], self.client.get(self.path+"/notebook.md").text)
+
+    def test_textbook_has_distinct_check_application_and_independent_practice(self):
+        self.start(mode="guided", textbook=True)
+        from services.course_content import COURSES
+        level = COURSES["spanish"]["levels"][0]
+        self.action("next")
+        chapter = self.state["current_theory"]
+        self.assertEqual(chapter, level["lesson"])
+        self.assertIsNone(self.state["card"])
+        self.action("next")
+        self.assertEqual(self.state["card"]["stage"], "check")
+        self.assertNotEqual(self.state["card"]["prompt"], level["prompt"])
+        self.action("answer", answer=level["check"]["answers"][0])
+        self.assertEqual(self.state["next_step"], "context")
+        self.action("next")
+        self.assertEqual(self.state["card"]["stage"], "context")
+        self.action("hint")
+        self.action("answer", answer=level["answers"][0])
+        self.assertEqual(self.state["topics"][0]["status"], "active")
+        self.action("next")
+        self.assertEqual(self.state["card"]["stage"], "practice")
+        self.action("answer", answer=level["practice"][0]["answers"][0])
+        self.assertEqual(self.state["topics"][0]["status"], "mastered")
+        self.assertIn(chapter, self.state["topics"][0]["notebook"])
+        self.assertIn(level["prompt"], self.client.get(self.path + "/notebook.md").text)
+
+    def test_discovery_task_resumes_with_hints_after_visiting_guided(self):
+        self.start(textbook=True)
+        self.action("next")
+        self.assertIsNone(self.state["current_theory"])
+        self.action("hint")
+        previous = self.state["card"]
+        self.action("set_mode", mode="guided")
+        self.assertIsNone(self.state["card"])
+        self.assertTrue(self.state["current_theory"])
+        self.action("set_mode", mode="discovery")
+        self.assertEqual(self.state["card"], previous)
+
+    def test_asking_about_next_chapter_does_not_invalidate_independent_solution(self):
+        self.start(textbook=True)
+        self.action("next")
+        self.action("answer", answer="Una pizza grande, por favor.")
+        self.action("next")
+        self.action("ask", educational=True, answer="Перейдём к следующей главе.")
+        self.assertEqual(self.state["learning_blocks"][-1]["kind"], "route")
+        self.action("answer", answer="Una ensalada pequeña, por favor.")
+        self.assertEqual(self.state["topics"][0]["status"], "mastered")
+
+    def test_switch_modes_before_opening_new_chapter(self):
+        self.start(textbook=True)
+        self.action("next")
+        self.action("answer", answer="Una pizza grande, por favor.")
+        self.action("next")
+        self.action("answer", answer="Una ensalada pequeña, por favor.")
+        self.action("set_mode", mode="guided")
+        self.assertTrue(self.state["current_theory"])
+        self.assertEqual(self.state["current"], "t2")
+        self.assertEqual(self.state["topics"][0]["status"], "mastered")
+
+    def test_retry_enrollment_signed_before_textbook_upgrade(self):
+        from hashlib import sha256
+        from models import Lesson
+        from schemas import StartLesson
+        body = {"request_id": str(uuid4()), "source": "live", "goal": "Учу английский"}
+        first = self.client.post("/api/lessons", json=body)
+        old_wire = StartLesson.model_validate(body).model_dump_json(exclude={"request_id", "textbook"})
+        with self.client.app.state.learning.db.write() as session:
+            row = session.get(Lesson, first.json()["id"])
+            row.state = dict(row.state, enrolment_digest=sha256(old_wire.encode()).hexdigest())
+        again = self.client.post("/api/lessons", json=body)
+        self.assertEqual(again.status_code, 201)
+        self.assertEqual(again.json()["id"], first.json()["id"])
+        self.assertEqual(self.client.post("/api/lessons", json=body | {"textbook":True}).status_code, 409)
 
     def test_guided_switch_saves_theory_and_discovery_unknown_exhausts_authored_hints(self):
         self.start()

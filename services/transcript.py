@@ -15,6 +15,7 @@ def visible_card(card: dict | None) -> dict | None:
         "hints": card["hints"], "topic_id": card.get("topic_id"), "context": card.get("context"),
         "theory": card.get("theory") if card.get("mode") == "guided" else None,
         "origin": card.get("origin"), "hint_limit":len(card.get("hint_bank", [1,2,3])),
+        "stage": card.get("stage"),
         "revealed": card.get("revealed"),
     }
 
@@ -91,7 +92,7 @@ def record(s: dict, before: dict, action: Action) -> None:
         else:
             text = action.answer
         post(log, text, "learner")
-    elif kind == "ask":
+    elif kind in {"ask", "block_answer"}:
         post(log, action.answer, "learner", channel="mentor")
         if reply := s.pop("_reply", None):
             post(log, reply, channel="mentor")

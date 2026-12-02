@@ -8,7 +8,7 @@ const authored = process.argv.includes("--authored");
 const fixture = !live && !authored;
 const root = new URL(process.env.MARSHO_TEST_URL || (fixture?"http://127.0.0.1:38163/":"http://127.0.0.1:3010/"));
 assert.match(root.href,/^http:\/\/127\.0\.0\.1:\d+\/$/);
-const out = resolve("docs/context-learning");
+const out = resolve(process.env.MARSHO_SCREENSHOTS || "docs/context-learning");
 
 async function main(){
   const config = await fetch(new URL("api/settings",root)).then(r=>r.json());
@@ -74,11 +74,11 @@ async function main(){
     await click(".notebook-chapter summary");await shot("notebook");
     await close();
     if (!authored) {
-      await click('[data-action="open-ask"]');
-      await p.type('.tool-panel textarea',"Как отличить причину от самого заказа? Приведи короткий другой пример.");
-      s=await act("ask",'.tool-panel [data-action="ask"]');
-      assert.equal(s.mentor_messages.at(-1).role,"tutor"); assert.ok(s.mentor_messages.at(-1).text);
-      await shot("mentor");await close();
+      await p.type('.learning-desk textarea',"Как отличить причину от самого заказа? Приведи короткий другой пример.");
+      s=await act("ask",'.learning-desk [data-action="ask"]');
+      assert.ok(s.learning_blocks.length);
+      await p.waitForSelector(".learning-block", {visible:true});
+      await shot("mentor");
     }
     if(live){
       s=await answer("Сегодня мне хочется большую пиццу, потому что я проголодался.");

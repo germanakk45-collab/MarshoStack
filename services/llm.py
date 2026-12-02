@@ -163,13 +163,16 @@ class Tutor:
         lesson_format = ""
         if guided_sections:
             lesson_format = (
-                " Урок находится в sections: heading — название смыслового раздела без символов #, "
+                " В title запиши академическое название главы без символов #. В sections следуй логике темы: "
+                "purpose=explanation для изложения, purpose=worked_example для каждого из как минимум двух "
+                "разных разобранных примеров, purpose=takeaway для выводов. Включи все три роли. "
+                "heading — содержательное название раздела без символов #, "
                 "lines — массив строк Markdown этого раздела. Ограждения блока кода, строки кода, строки таблицы "
                 "и отдельные абзацы помещай в отдельные элементы; пустая строка — пустой элемент. "
                 "Закрывай каждый блок кода. Не встраивай разделители строк в элементы массива."
             )
         elif schema is GuidedLessonDraft:
-            lesson_format = " Урок с заголовками Markdown и пояснениями находится в theory."
+            lesson_format = " В theory помести академическое название (#), подзаголовки (##) и текст главы Markdown."
         data = {
             "model": self.model,
             "messages": [
@@ -232,6 +235,14 @@ class Tutor:
                         issues = validation_issues(exc, expected)
                         retry = openrouter and attempt == 1 and finish == "stop"
                         log.warning("Invalid model result for %s (%s); retry=%s", schema.__name__, issues, retry)
+                        if "context_reveals_answer" in issues:
+                            if not retry:
+                                raise ProviderError("Модель раскрыла ответ в условии задания. Попробуйте ещё раз.") from None
+                            data["messages"][0]["content"] += (
+                                "\nВ предыдущем задании был раскрыт ответ. Перепиши context и prompt: дай "
+                                "только исходные данные и вопрос. Оставь готовый ответ исключительно в reference."
+                            )
+                            continue
                         if not retry:
                             raise ProviderError("Модель вернула некорректный формат ответа. Прогресс сохранён.") from None
                         data["messages"][0]["content"] += (

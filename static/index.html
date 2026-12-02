@@ -8,6 +8,7 @@
   <title>MarshoStack · Учебный чат</title>
   <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/workspace.css">
   <script type="module" src="/static/app.js"></script>
 </head>
 <body>
@@ -23,6 +24,11 @@
         <button id="new-chat" class="sidebar-button new-chat" type="button"><span data-icon="compose"></span>Новый чат</button>
         <button id="search-chats" class="sidebar-button" type="button"><span data-icon="search"></span>Поиск по чатам</button>
       </div>
+      <nav class="library-tools" aria-label="Учебные материалы">
+        <h2 class="nav-caption">Библиотека</h2>
+        <button id="quick-map" class="sidebar-button" type="button"><span data-icon="map"></span>SkillMap</button>
+        <button id="quick-notes" class="sidebar-button" type="button"><span data-icon="notes"></span>My Notebook</button>
+      </nav>
       <section class="history-section" aria-labelledby="history-heading">
         <h2 id="history-heading" class="caption-4">Ваши чаты</h2>
         <nav id="history" class="history" aria-label="История"></nav>
@@ -37,16 +43,19 @@
       <header class="topbar">
         <button id="open-sidebar" class="icon-btn mobile-only" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Открыть список чатов" data-icon="sidebar"></button>
         <div class="chat-heading">
-          <div class="caption-4 top-kicker">MarshoStack / Учебная студия</div>
+          <div class="caption-4 top-kicker">Рабочее пространство <span aria-hidden="true">/</span> Сессия</div>
           <div id="chat-title" class="title-3">Новый чат</div>
         </div>
         <button id="open-map" class="quiet map-button" type="button" hidden><span data-icon="map"></span>SkillMap</button>
       </header>
       <div class="studio" id="studio" data-view="empty">
         <section class="welcome measure" id="welcome" aria-labelledby="welcome-title">
-          <p class="studio-signature" lang="en">Freedom of Learning</p>
-          <h1 id="welcome-title" class="heading-4" tabindex="-1">Чему хотите научиться?</h1>
-          <p>Опишите свою цель и то, что уже умеете. От этого начнётся ваш маршрут.</p>
+          <div class="welcome-copy">
+            <p class="studio-signature" lang="en">Learning workspace</p>
+            <h1 id="welcome-title" class="heading-4" tabindex="-1">Чему хотите <span>научиться?</span></h1>
+            <p>Опишите, что хотите уметь и с чем уже знакомы. Отсюда начнётся ваш учебный маршрут.</p>
+          </div>
+          <figure class="welcome-plate"><img src="/static/art/freedom-portal.webp" alt="" width="360" height="360"><figcaption>MarshoStack <span lang="en">Freedom of Learning</span></figcaption></figure>
         </section>
         <div class="scroller" id="scroller" tabindex="0" role="region" aria-label="Переписка">
           <div id="transcript" class="transcript measure"></div>
@@ -55,6 +64,7 @@
           <div id="notice" class="notice body-6" hidden></div>
           <div id="announcement" class="sr-only" role="status"></div>
           <form id="composer" class="composer">
+            <div class="input-header"><span id="input-label">Учебная цель</span><span class="mode-badge" id="input-mode"></span></div>
             <label for="message" class="sr-only">Сообщение в учебный чат</label>
             <textarea id="message" rows="1" placeholder="Например, разобраться в рекурсии" aria-controls="command-list" aria-autocomplete="list" aria-describedby="composer-help"></textarea>
             <div class="composer-tools">
@@ -74,12 +84,17 @@
           </div>
           <div id="context-line" class="context-line caption-5"></div>
         </footer>
+        <section class="session-guide measure" aria-label="Как устроена учебная сессия">
+          <div><span>01 / Точка старта</span><p>Цель и знакомые навыки</p></div>
+          <div><span>02 / SkillMap</span><p>Темы и связи между ними</p></div>
+          <div><span>03 / Практика</span><p>Самостоятельное решение</p></div>
+        </section>
       </div>
     </main>
   </div>
   <dialog id="panel" class="panel" aria-labelledby="panel-title">
     <header class="panel-header">
-      <h2 id="panel-title" class="heading-6" tabindex="-1"></h2>
+      <div><p class="panel-kicker">MarshoStack / Студия</p><h2 id="panel-title" class="heading-6" tabindex="-1"></h2></div>
       <form method="dialog"><button class="icon-btn" type="submit" aria-label="Закрыть" data-icon="close"></button></form>
     </header>
     <div id="panel-body" class="panel-body"></div>

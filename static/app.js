@@ -28,6 +28,7 @@ let slashDismissed = false;
 let commandDraft = null;
 let ready = false;
 const drafts = new Map();
+const solutions = new Map();
 const turns = new Set();
 const starts = new Set();
 const messageLimit = 20000;
@@ -146,6 +147,8 @@ function updateComposer() {
   $("ask-toggle").hidden = !card;
   $("ask-toggle").setAttribute("aria-pressed", String(ask));
   $("ask-toggle").textContent = ask ? "Режим: вопрос" : "Спросить наставника";
+  $("input-label").textContent = !chat ? "Учебная цель" : inBattle ? "Ваш аргумент" :
+    ask ? "Вопрос наставнику" : card?.answer_kind === "open" ? "Ответ в чате" : "Диалог с наставником";
   input.placeholder = !chat ? "Например, разобраться в рекурсии" :
     inBattle ? "Ваш аргумент или возражение" :
     chat.phase === "clarify" ? "Ответьте своими словами" :
@@ -158,18 +161,27 @@ function updateComposer() {
     card?.answer_kind === "choice" && !ask ? "Выберите вариант в карточке" : "Enter — отправить";
   const commandInput = input.value.trimStart().startsWith("/");
   $("send").disabled = !input.value.trim() || (!commandInput && (pending || waiting || creating || !ready));
+  const solution = $("solution");
+  if (solution) {
+    solution.readOnly = waiting || pending;
+    $("check-solution").disabled = !solution.value.trim() || solution.readOnly;
+  }
   input.rows = Math.max(1, Math.min(5, input.value.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 83)), 0)));
   renderCommands();
 }
 
 function updateContext() {
   const line = $("context-line");
+  const mode = chat?.battle?.open ? "battle" : chat?.mode || startMode;
+  document.body.dataset.mode = mode || "intro";
+  $("input-mode").textContent = mode === "battle" ? "Knowledge Battle" : modeLabels[mode] || "Начало маршрута";
   const labels = [];
   if (chat?.source === "demo") labels.push(["Офлайн пример · дроби", "demo-label"]);
   else if (chat) labels.push([status?.live_available ? "Ответы внешней модели могут содержать ошибки" : "Провайдер не настроен", ""]);
   else if (status) labels.push([status.live_available ? "Внешний провайдер настроен" : "Пример о дробях не использует модель", ""]);
-  if (chat?.mode) labels.push([modeLabels[chat.mode], ""]);
-  if (!chat && startMode) labels.push([modeLabels[startMode], ""]);
+  // Keep the existing status line available to assistive technology as well as the visible mode badge.
+  if (chat?.mode) labels.push([modeLabels[chat.mode], "sr-only"]);
+  if (!chat && startMode) labels.push([modeLabels[startMode], "sr-only"]);
   line.replaceChildren(...labels.map(([text, cls]) => el("span", cls, text)));
 }
 
@@ -183,7 +195,7 @@ function renderWorkspace({scroll = true} = {}) {
   $("chat-title").textContent = chat?.title || "Новый чат";
   $("chat-title").title = chat?.title || "";
   $("transcript").replaceChildren();
-  if (chat) $("transcript").append(chatView(chat, {act, openUtility, focusAnswer}));
+  if (chat) $("transcript").append(chatView(chat, {act, openUtility, focusAnswer, solutions, submitSolution, updateComposer}));
   updateContext();
   renderHistory();
   updateComposer();
@@ -199,6 +211,18 @@ function focusAnswer() {
   ask = false;
   updateComposer();
   input.focus({preventScroll: true});
+}
+
+async function submitSolution(card, value) {
+  const target = chat;
+  if (!target || activeCard(target)?.id !== card.id || pending || waitingFor(target)) return;
+  if (!value.trim()) return;
+  if ([...value].length > messageLimit) return notice(`Решение может содержать до ${messageLimit.toLocaleString("ru")} символов.`, true);
+  const key = `${target.id}/${card.id}`;
+  const unknown = /^не\s+знаю[.!]?$/iu.test(value.trim());
+  if (await act(unknown ? "unknown" : "answer", unknown ? {item_id:card.id} : {item_id:card.id, answer:value}, {target})) {
+    if (target.id === chat?.id && activeCard(chat)?.id !== card.id) solutions.delete(key);
+  }
 }
 
 function focusComposer() {
@@ -452,6 +476,9 @@ function submitMessage() {
 }
 
 function showPanel(title, ...content) {
+  panel.dataset.layout = ["SkillMap", "Конспект"].includes(title) ? "library" : "dialog";
+  panel.querySelector(".panel-kicker").textContent = title === "Конспект" ? "Библиотека / My Notebook" :
+    title === "SkillMap" ? "Библиотека / Учебный маршрут" : "MarshoStack / Студия";
   $("panel-title").textContent = title;
   $("panel-body").replaceChildren(...content);
   if (!panel.open) panel.showModal();
@@ -484,11 +511,13 @@ function openUtility(name) {
   }
   const mastered = chat.topics.filter(topic => topic.status === "mastered");
   if (name === "map") {
-    const content = el("div", "utility-stack");
+    const content = el("div", "utility-stack map-track-studio");
     if (!chat.topics.length) content.append(muted("Маршрут появится, когда станут понятны цель и исходный уровень."));
     for (const [i, topic] of chat.topics.entries()) {
-      const section = el("section", "topic-box");
-      const header = el("div", "topic-header");
+      const section = el("details", "topic-box");
+      section.open = true;
+      section.dataset.state = topic.status;
+      const header = el("summary", "topic-header");
       header.append(el("h3", "title-3", `${i + 1}. ${topic.title}`));
       header.append(el("span", `topic-state state-${topic.status} caption-4`, topicLabels[topic.status]));
       section.append(header, muted(topic.summary));
@@ -530,10 +559,22 @@ function openUtility(name) {
     }
     showPanel(title, content);
   } else if (name === "notes") {
-    const content = el("div", "utility-stack");
+    const content = el("div", "utility-stack notebook");
     if (!mastered.length) content.append(muted("Конспект появится после освоения первой темы."));
-    for (const topic of mastered) {
-      const section = el("section", "topic-box");
+    const contents = el("nav","notebook-index");
+    contents.setAttribute("aria-label","Оглавление конспекта");
+    if (mastered.length) {
+      contents.append(el("h3","nav-caption","Оглавление"));
+      content.append(contents);
+    }
+    for (const [i, topic] of mastered.entries()) {
+      const section = el("section", "topic-box notebook-chapter");
+      section.tabIndex = -1;
+      const number = String(i + 1).padStart(2, "0");
+      contents.append(button(`${number}  ${topic.title}`, "chapter-link", () => {
+        section.focus({preventScroll:true}); section.scrollIntoView({block:"start"});
+      }));
+      section.append(el("p","folio-label",`Глава ${number}`));
       section.append(el("h3", "title-3", topic.title), rich(topic.material));
       content.append(section);
     }
@@ -645,7 +686,8 @@ function deleteChat(item) {
     pendingState(true);
     try {
       await api(pathFor(item.id), "DELETE");
-      drafts.delete(item.id);
+        drafts.delete(item.id);
+        for (const key of solutions.keys()) if (key.startsWith(`${item.id}/`)) solutions.delete(key);
       if (chat?.id === item.id) {
         chat = null;
         input.value = "";
@@ -829,6 +871,12 @@ $("search-chats").addEventListener("click", searchChats);
 $("settings").addEventListener("click", openSettings);
 $("connect").addEventListener("click", openSettings);
 $("open-map").addEventListener("click", () => openUtility("map"));
+for (const [id, utility] of [["quick-map","map"],["quick-notes","notes"]]) {
+  $(id).addEventListener("click", () => {
+    setSidebar(false);
+    openUtility(utility);
+  });
+}
 $("demo").addEventListener("click", () => start("demo"));
 narrow.addEventListener("change", () => setSidebar(false));
 

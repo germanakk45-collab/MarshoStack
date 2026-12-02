@@ -59,6 +59,22 @@ async function main() {
       ids.push(result.value.id);
       return pending;
     }
+    async function openDiscovery() {
+      const newPlan = await read(await start("Хочу научиться здороваться по-немецки, начинаю с нуля.", true), "Discovery: карта");
+      assert.equal(newPlan.value.phase, "plan");
+      await done();
+      return action("choose_mode", () => button("#transcript", "Исследовать самостоятельно"), "Discovery Mode");
+    }
+    async function assertDiscovery(discovery) {
+      assert.equal(discovery.value.mode, "discovery");
+      assert.equal(discovery.value.card?.answer_kind, "open");
+      assert.ok(discovery.value.card.context);
+      await page.waitForSelector("#active-card .card-context", {visible: true});
+    }
+    if (process.env.MARSHO_DISCOVERY_ONLY) {
+      await assertDiscovery(await openDiscovery());
+      return;
+    }
 
     if (!process.env.MARSHO_GUIDED_ONLY && !process.env.MARSHO_SKIP_DIAGNOSTIC) {
       const clarified = await read(
@@ -78,7 +94,16 @@ async function main() {
       (recovery ? ` ${process.env.MARSHO_TEST_OUTAGE_MARKER || "Браузерная проверка MSP-503"}.` : "");
     const firstTheory = responseFor("next", payload => payload.revision > 0);
     firstTheory.catch(() => {}); // The plan can fail before the automatic lesson request starts.
-    const plan = await read(await start(goal), "Карта знаний");
+    let plan = await read(await start(goal), "Карта знаний", null);
+    if (recovery && plan.response.status() === 503 && /не успела|нет связи/i.test(plan.value.detail)) {
+      await done();
+      const saved = await fetch(new URL(`api/lessons/${ids.at(-1)}`, root)).then(r => r.json());
+      assert.equal(saved.phase, "intro");
+      assert.equal(saved.revision, 0);
+      assert.equal(saved.transcript.length, 1);
+      plan = await action("next", () => button("#transcript", "Запросить ответ наставника"), "Карта после сетевого сбоя");
+    }
+    assert.equal(plan.response.status(), 200, plan.value.detail);
     assert.ok(plan.value.topics.length > 0);
     let theory = await read(firstTheory, recovery ? "Контрольный сбой провайдера" : "Полноценная теория", null);
     await done();
@@ -143,19 +168,8 @@ async function main() {
     assert.equal(ended.value.battle.open, false);
     assert.ok(ended.value.battle.summary);
     await done();
-    let discovery;
-    if (ended.value.phase === "complete") {
-      const newPlan = await read(await start("Хочу научиться здороваться по-немецки, начинаю с нуля.", true), "Discovery: карта");
-      assert.equal(newPlan.value.phase, "plan");
-      await done();
-      discovery = await action("choose_mode", () => button("#transcript", "Исследовать самостоятельно"), "Discovery Mode");
-    } else {
-      discovery = await action("set_mode", () => send("/discovery"), "Discovery Mode");
-    }
-    assert.equal(discovery.value.mode, "discovery");
-    assert.equal(discovery.value.card?.answer_kind, "open");
-    assert.ok(discovery.value.card.context);
-    await page.waitForSelector("#active-card .card-context", {visible: true});
+    await assertDiscovery(ended.value.phase === "complete" ? await openDiscovery() :
+      await action("set_mode", () => send("/discovery"), "Discovery Mode"));
   } finally {
     const child = browser.process();
     await browser.disconnect();

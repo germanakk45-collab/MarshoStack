@@ -61,6 +61,12 @@ async function run() {
     assert.ok(await noOverflow());
     if (output) await page.screenshot({path: join(output, "marshostack-desktop.png")});
 
+    await page.setOfflineMode(true);
+    await page.type("#message", "/");
+    await page.waitForFunction(() => document.querySelectorAll("#command-list [role=option]").length === 7);
+    await page.keyboard.press("Escape");
+    await page.setOfflineMode(false);
+
     await page.click("#demo");
     await contains("#active-card", "1 из 2");
     await done();
@@ -96,7 +102,8 @@ async function run() {
 
     await command("map");
     await awaitPanel("SkillMap");
-    assert.deepEqual(await page.$$eval(".topic-state", nodes => nodes.map(n => n.textContent)), ["Освоено", "В процессе"]);
+    assert.deepEqual(await page.$$eval(".topic-state", nodes => nodes.map(n => n.textContent)),
+      ["Освоено", "В процессе изучения"]);
     await closePanel();
 
     await command("battle");

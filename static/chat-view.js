@@ -20,7 +20,7 @@ const cardLabels = {
   diagnostic: "Диагностика", study: "Проверка понимания", practice: "Практика", review: "Повторение",
 };
 export const modeLabels = {guided: "Guided Learning", discovery: "Discovery"};
-export const topicLabels = {unseen: "Не изучено", active: "В процессе", mastered: "Освоено"};
+export const topicLabels = {unseen: "Не изучено", active: "В процессе изучения", mastered: "Освоено"};
 export const activeCard = chat => chat && !chat.battle?.open ? chat.review.card || chat.card : null;
 
 function message(event) {

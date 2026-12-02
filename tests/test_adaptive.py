@@ -65,9 +65,11 @@ class ScriptedTutor:
     def __init__(self):
         self.results = []
         self.calls = []
+        self.instructions = []
 
     async def generate(self, role, instruction, schema, context):
         self.calls.append((role, schema.__name__, context))
+        self.instructions.append(instruction)
         next_result = self.results.pop(0)
         if isinstance(next_result, Exception):
             raise next_result
@@ -128,6 +130,58 @@ class AdaptiveLearning(unittest.TestCase):
             goal, "Какую задачу хотите научиться решать?", clarification, OPEN_PROBE["text"], None,
         ])
 
+    def test_long_goals_and_messages_survive_the_api_and_storage(self):
+        long_text = ("代码🐍\n\t" * 2800).strip()
+        self.tutor.results.extend([{"kind": "clarify", "text": "Что хотите уметь?"},
+                                   {"kind": "clarify", "text": "Где хотите это применить?"}])
+        self.start(long_text)
+        self.assertEqual(self.state["goal"], long_text)
+        self.assertLessEqual(len(self.state["title"]), 180)
+        self.action("next")
+        self.action("clarify", answer=long_text)
+        self.assertEqual(self.client.get(self.url).json()["transcript"][-2]["text"], long_text)
+        self.action("clarify", expect=422, answer="я" * 20001)
+
+    def test_self_report_cannot_produce_a_map_before_diagnosis(self):
+        self.tutor.results.extend([{"kind": "plan", "text": "Рано публиковать.", "topics": TOPICS}, OPEN_PROBE])
+        self.start("Я немного знаю Python. Знаком с переменными, условиями и циклами. Хочу научиться создавать самостоятельные программы")
+        self.action("next", expect=503)
+        self.assertEqual(self.client.get(self.url).json(), self.state)
+        self.action("next")
+        self.assertEqual(self.state["phase"], "diagnosis")
+        self.assertFalse(self.state["topics"])
+
+    def test_vague_programming_goal_cannot_start_a_subject_test(self):
+        self.start("Хочу изучать программирование")
+        self.tutor.results.extend([OPEN_PROBE, {"kind": "clarify", "text": "Что хотите научиться делать?"}])
+        self.action("next", expect=503)
+        self.action("next")
+        self.assertEqual(self.state["phase"], "clarify")
+        self.assertIsNone(self.state["card"])
+
+    def test_open_diagnostic_assesses_and_advances_in_one_model_call(self):
+        self.start("Я знаю Python. Хочу научиться обрабатывать файлы.")
+        self.tutor.results.append(OPEN_PROBE)
+        self.action("next")
+        self.tutor.results.append({"kind": "plan", "text": "Вы показали порядок действий.", "topics": TOPICS,
+                                   "diagnostic_assessment": CORRECT})
+        self.action("answer", answer="Открыть файл через with и прочитать его.")
+        self.assertEqual(self.state["phase"], "plan")
+        self.assertEqual(len(self.tutor.calls), 2)
+        self.assertEqual(self.tutor.calls[-1][2]["оцениваемый ответ"]["ответ"], "Открыть файл через with и прочитать его.")
+        self.assertIn("правильный вариант первым", self.tutor.instructions[-1])
+
+    def test_repeated_unknown_answers_stop_escalating(self):
+        self.start("Я знаю немного Python и хочу научиться писать программы.")
+        second = OPEN_PROBE | {"question": OPEN_PROBE["question"] | {"prompt": "Как хранить одно значение?"}}
+        self.tutor.results.extend([OPEN_PROBE, second, {"kind": "plan", "text": "Начнём с опоры.", "topics": TOPICS}])
+        self.action("next")
+        self.action("unknown")
+        self.action("unknown")
+        self.assertEqual(self.tutor.calls[-1][1], "PlanOnlyTurn")
+        self.assertEqual(self.state["phase"], "plan")
+        self.assertIsNone(self.state["card"])
+
     def test_probe_uses_evidence_without_fixed_count(self):
         goal = "Я знаю Python, функции и классы. Хочу изучить FastAPI"
         for count in (1, 3):
@@ -135,11 +189,11 @@ class AdaptiveLearning(unittest.TestCase):
                 probes = [OPEN_PROBE | {"question": OPEN_PROBE["question"] | {"prompt": f"Вопрос {i}?"}}
                           for i in range(count)]
                 self.tutor.results[:] = probes[:2]
+                uncertain = {"diagnostic_assessment": {"outcome": "uncertain", "feedback": "Нужны подробности."}}
                 for later_probe in probes[2:]:
-                    self.tutor.results.extend([{"outcome": "uncertain", "feedback": "Нужны подробности."}, later_probe])
-                if count > 1:
-                    self.tutor.results.append({"outcome": "uncertain", "feedback": "Нужны подробности."})
-                self.tutor.results.append({"kind": "plan", "text": "Начнём с HTTP.", "topics": TOPICS})
+                    self.tutor.results.append(later_probe | uncertain)
+                self.tutor.results.append({"kind": "plan", "text": "Начнём с HTTP.", "topics": TOPICS} |
+                                          (uncertain if count > 1 else {}))
                 self.start(goal)
                 self.action("next")
                 for n in range(count):
@@ -149,7 +203,8 @@ class AdaptiveLearning(unittest.TestCase):
                 self.assertEqual([topic["title"] for topic in self.state["topics"]], [t["title"] for t in TOPICS])
                 self.assertEqual(self.state["topics"][2]["requires"], ["t2"])
                 self.assertEqual(self.state["transcript"][-1]["kind"], "plan")
-                evidence = self.tutor.calls[-1][2]["наблюдения"]
+                with Session(self.client.app.state.learning.db.engine) as session:
+                    evidence = session.get(Lesson, self.state["id"]).state["observations"]
                 self.assertEqual(len(evidence), count)
                 self.assertEqual(evidence[0]["outcome"], "uncertain")
                 self.assertEqual(evidence[0]["answer"], "Не знаю")
@@ -224,6 +279,7 @@ class AdaptiveLearning(unittest.TestCase):
             "Хочу понять музыку. Я полный новичок",
             "Python с нуля",
             "Английский с нуля",
+            "Хочу изучить немецкий язык с абсолютного нуля",
             "Я новичок в Python",
         )
         for goal in examples:
@@ -246,7 +302,7 @@ class AdaptiveLearning(unittest.TestCase):
         self.start("Хочу научиться программировать")
         self.action("next")
         self.action("clarify", answer="Начинаю с нуля. Хочу писать скрипты на Python.")
-        self.assertEqual([call[1] for call in self.tutor.calls], ["ProbeTurn", "BeginnerTurn"])
+        self.assertEqual([call[1] for call in self.tutor.calls], ["IntakeTurn", "BeginnerTurn"])
         self.assertIsNone(self.state["card"])
         self.assertEqual(self.state["phase"], "plan")
 

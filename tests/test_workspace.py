@@ -22,15 +22,15 @@ class FixtureModel:
         self.calls.append((schema, context))
         if self.fail:
             raise ProviderError("Тестовая ошибка провайдера.")
-        if schema is ProbeTurn:
+        if issubclass(schema, ProbeTurn):
             evidence = context["наблюдения"]
             if len(evidence) < 2:
-                return ProbeTurn.model_validate({
+                return schema.model_validate({
                     "kind": "probe", "text": "Уточним исходные знания.",
                     "question": {"kind": "choice", "prompt": f"Что верно в случае {len(evidence) + 1}?",
                                  "reference": "Проверим на простом примере.", "options": ["Один", "Два", "Три"]},
                 })
-            return ProbeTurn.model_validate({
+            return schema.model_validate({
                 "kind": "plan", "text": "Ещё немного практики.",
                 "topics": [{"title": "Базовый случай", "summary": "Условие остановки.", "requires": []},
                            {"title": "Рекурсивный шаг", "summary": "Уменьшение задачи.", "requires": [1]}],

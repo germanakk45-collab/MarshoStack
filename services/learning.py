@@ -135,7 +135,9 @@ class Learning:
             "retry": 0, "created": datetime.now(timezone.utc).timestamp(),
         }
         if data.source == "live":
-            state.update(engine_version=2, phase="intro", mode=data.mode or "guided", clarifications=[])
+            title = " ".join(data.goal.split())
+            state.update(engine_version=2, phase="intro", mode=data.mode or "guided", clarifications=[],
+                         title=title if len(title) <= 180 else title[:179].rstrip() + "…")
         else:
             state["card"] = new_card(await self.diagnostic(state), "diagnostic")
         state["transcript"] = transcript.history(state)
@@ -224,8 +226,8 @@ class Learning:
         ]
         s["card"], s["phase"], s["current"] = None, "plan", s["topics"][0]["id"]
 
-    async def probe_turn(self, s: dict) -> None:
-        result = await adaptive.probe(self.tutor, s)
+    async def probe_turn(self, s: dict, attempt: dict | None = None) -> None:
+        result = await adaptive.probe(self.tutor, s, attempt)
         s["card"] = None
         if result.topics is not None:
             self.install_plan(s, result.text, result.topics)
@@ -446,6 +448,12 @@ class Learning:
         unsure = a.kind == "unknown"
         if not unsure and card["kind"] == "diagnostic" and card["question"]["kind"] == "open":
             if await self.accept_beginner_declaration(s, a.answer):
+                return
+            if s.get("engine_version") == 2:
+                if not a.answer:
+                    raise LearningError("Введите ответ.")
+                await self.probe_turn(s, {"вопрос": card["question"]["prompt"],
+                                          "эталон": card["question"]["reference"], "ответ": a.answer})
                 return
         if unsure:
             grade, text = Assessment(outcome="uncertain", feedback="Ответ пока не известен."), "Не знаю"

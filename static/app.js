@@ -18,13 +18,19 @@ let status = null;
 let chat = null;
 let chats = [];
 let pending = false;
+let viewVersion = 0;
+let opening = null;
 let ask = false;
 let startMode = null;
 let slashChoices = [];
 let slashIndex = 0;
 let slashDismissed = false;
+let commandDraft = null;
 let ready = false;
 const drafts = new Map();
+const turns = new Set();
+const starts = new Set();
+const messageLimit = 20000;
 
 for (const node of document.querySelectorAll("[data-icon]")) {
   if (node.tagName !== "BUTTON") node.setAttribute("aria-hidden", "true");
@@ -110,20 +116,32 @@ function renderHistory() {
 }
 
 async function refreshHistory() {
-  chats = await api("/lessons");
+  const saved = await api("/lessons");
+  const known = new Set(chats.map(item => item.id));
+  chats = [...chats, ...saved.filter(item => !known.has(item.id))];
   renderHistory();
+}
+
+function rememberChat(state) {
+  const item = {id: state.id, goal: state.goal, title: state.title, source: state.source};
+  const index = chats.findIndex(existing => existing.id === item.id);
+  if (index < 0) chats.unshift(item);
+  else chats[index] = item;
 }
 
 function pendingState(value) {
   pending = value;
-  $("transcript").setAttribute("aria-busy", String(value));
-  $("transcript").inert = value;
-  $("composer").dataset.pending = String(value);
   updateComposer();
+}
+
+function waitingFor(chatState = chat) {
+  return Boolean(chatState && (chatState.busy || turns.has(chatState.id)));
 }
 
 function updateComposer() {
   const card = activeCard(chat);
+  const waiting = waitingFor();
+  const creating = !chat && starts.has(viewVersion);
   const inBattle = chat?.battle?.open;
   $("ask-toggle").hidden = !card;
   $("ask-toggle").setAttribute("aria-pressed", String(ask));
@@ -133,10 +151,13 @@ function updateComposer() {
     chat.phase === "clarify" ? "Ответьте своими словами" :
     ask ? "Что хотите уточнить?" :
     card?.answer_kind === "open" ? "Напишите ваш ответ" : "Напишите сообщение";
-  $("composer-help").textContent = pending ? "Готовим ответ…" :
-    chat?.busy ? "Ответ готовится в другой вкладке" :
+  $("transcript").setAttribute("aria-busy", String(waiting));
+  $("composer").dataset.pending = String(waiting || creating);
+  $("composer-help").textContent = waiting ? "Готовим ответ в этом чате…" :
+    creating ? "Создаём чат…" :
     card?.answer_kind === "choice" && !ask ? "Выберите вариант в карточке" : "Enter — отправить";
-  $("send").disabled = pending || Boolean(chat?.busy) || !ready || !input.value.trim();
+  const commandInput = input.value.trimStart().startsWith("/");
+  $("send").disabled = !input.value.trim() || (!commandInput && (pending || waiting || creating || !ready));
   input.rows = Math.max(1, Math.min(5, input.value.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 83)), 0)));
   renderCommands();
 }
@@ -185,11 +206,14 @@ function focusComposer() {
 }
 
 function newChat() {
-  if (pending) return;
+  viewVersion++;
+  opening = null;
+  restoreCommandDraft();
   drafts.set(chat?.id ?? "", input.value);
   chat = null;
   ask = false;
   startMode = null;
+  slashDismissed = false;
   drafts.delete("");
   store("last-chat", null);
   input.value = "";
@@ -200,13 +224,16 @@ function newChat() {
 }
 
 async function selectChat(id, {focus = true} = {}) {
-  if (pending) return;
+  viewVersion++;
+  const selection = {id, updated: null};
+  opening = selection;
   notice();
-  pendingState(true);
   try {
     const selected = await api(pathFor(id));
+    if (opening !== selection) return;
+    restoreCommandDraft();
     drafts.set(chat?.id ?? "", input.value);
-    chat = selected;
+    chat = selection.updated && selection.updated.revision >= selected.revision ? selection.updated : selected;
     ask = false;
     input.value = drafts.get(id) || "";
     store("last-chat", id);
@@ -214,85 +241,117 @@ async function selectChat(id, {focus = true} = {}) {
     if (panel.open) panel.close();
     renderWorkspace();
     if (focus) focusComposer();
-    if (chat.busy) notice("Ответ ещё готовится. Откройте чат снова, чтобы обновить его.");
+    if (chat.busy && !turns.has(id)) notice("Ответ ещё готовится в другой вкладке. Откройте чат снова для обновления.");
   } catch (error) {
+    if (opening !== selection) return;
     if (error.statusCode === 404 && id === stored("last-chat")) store("last-chat", null);
     reportError(error);
   } finally {
-    pendingState(false);
+    if (opening === selection) opening = null;
   }
 }
 
 async function start(source, goal, mode = startMode) {
-  if (pending || !ready) return;
+  const version = viewVersion;
+  if (pending || opening || !ready || starts.has(version)) return;
   const trimmed = goal?.trim();
-  if (source === "live" && (!trimmed || [...trimmed].length > 180)) {
-    notice("Введите учебную цель от 1 до 180 символов.", true);
+  if (source === "live" && (!trimmed || [...trimmed].length > messageLimit)) {
+    notice(`Введите учебную цель до ${messageLimit.toLocaleString("ru")} символов.`, true);
     return;
   }
   notice();
-  pendingState(true);
+  starts.add(version);
+  updateComposer();
+  let created;
   try {
-    chat = await api("/lessons", "POST", {source, goal: trimmed || status?.demo_goal || "Дроби", mode});
-    store("last-chat", chat.id);
-    drafts.delete("");
-    input.value = "";
-    startMode = null;
-    ask = false;
-    await refreshHistory().catch(reportError);
-    renderWorkspace();
-    announce("Учебный чат создан.");
-    focusComposer();
+    created = await api("/lessons", "POST", {source, goal: trimmed || status?.demo_goal || "Дроби", mode});
+    rememberChat(created);
+    if (viewVersion === version) {
+      chat = created;
+      store("last-chat", chat.id);
+      drafts.delete("");
+      input.value = "";
+      startMode = null;
+      ask = false;
+      renderWorkspace();
+      announce("Учебный чат создан.");
+      focusComposer();
+    } else {
+      renderHistory();
+    }
   } catch (error) {
-    reportError(error);
+    if (viewVersion === version) reportError(error);
   } finally {
-    pendingState(false);
+    starts.delete(version);
+    updateComposer();
   }
-  if (source === "live" && chat?.phase === "intro") await act("next");
+  if (created?.phase === "intro") await act("next", {}, {target: created, focus: false});
 }
 
-async function act(kind, extra = {}, {consume = false, focus = true, closePanel = false} = {}) {
-  if (!chat || pending || chat.busy) return false;
-  const id = chat.id;
-  const previousPhase = chat.phase;
-  const sentText = input.value;
-  let startGuided = false;
-  notice();
-  pendingState(true);
+async function act(kind, extra = {}, {consume = false, focus = true, closePanel = false, target = chat} = {}) {
+  if (!target || waitingFor(target)) return false;
+  const id = target.id;
+  const version = viewVersion;
+  const showing = () => chat?.id === id && (!opening || opening.id === id);
+  const sentText = consume && showing() ? input.value : "";
+  let updated;
+  if (showing()) {
+    notice();
+    if (consume) input.value = "";
+  }
+  turns.add(id);
+  updateComposer();
   try {
-    chat = await api(`${pathFor(id)}/actions`, "POST", {
-      request_id: crypto.randomUUID(), revision: chat.revision, kind, ...extra,
+    updated = await api(`${pathFor(id)}/actions`, "POST", {
+      request_id: crypto.randomUUID(),
+      revision: target.revision, kind, ...extra,
     });
-    if (consume && input.value === sentText) input.value = "";
-    if (kind !== "ask") ask = false;
-    if (closePanel && panel.open) panel.close();
-    const newTheory = chat.transcript.at(-1)?.channel === "lesson";
-    renderWorkspace({scroll: !newTheory});
-    if (newTheory) $("transcript").querySelector(".lesson-turn:last-of-type")?.scrollIntoView({block: "start"});
-    startGuided = chat.adaptive && previousPhase !== "plan" && chat.phase === "plan" && chat.mode === "guided";
-    announce(chat.transcript.at(-1)?.kind === "card" ? "Новое задание в чате." : "Диалог обновлён.");
-    if (focus && !panel.open) focusComposer();
+    if (opening?.id === id) opening.updated = updated;
+    if (showing()) {
+      chat = updated;
+      if (version === viewVersion && kind !== "ask") ask = false;
+      if (version === viewVersion && closePanel && panel.open) panel.close();
+      const newTheory = chat.transcript.at(-1)?.channel === "lesson";
+      renderWorkspace({scroll: !newTheory});
+      if (panel.open && $("panel-title").textContent === "SkillMap") openUtility("map");
+      if (newTheory) $("transcript").querySelector(".lesson-turn:last-of-type")?.scrollIntoView({block: "start"});
+      announce(chat.transcript.at(-1)?.kind === "card" ? "Новое задание в чате." : "Диалог обновлён.");
+      if (version === viewVersion && focus && !panel.open) focusComposer();
+    }
   } catch (error) {
-    if (error.statusCode === 409) {
+    if (error.statusCode === 409 || (showing() && chat.busy) || opening?.id === id) {
       try {
-        chat = await api(pathFor(id));
-        renderWorkspace();
+        const latest = await api(pathFor(id));
+        if (opening?.id === id) opening.updated = latest;
+        if (showing()) {
+          chat = latest;
+          renderWorkspace();
+        }
       } catch {
-        // A deleted chat is handled by the history on the next navigation.
+        // A stale local busy flag must not disable retries if refreshing also failed.
+        if (showing() && chat.busy) chat = {...chat, busy: false};
       }
     }
-    reportError(error);
+    if (showing()) {
+      if (sentText && !input.value) input.value = sentText;
+      reportError(error);
+    } else if (sentText && !drafts.get(id)) {
+      drafts.set(id, sentText);
+    }
     return false;
   } finally {
-    pendingState(false);
+    turns.delete(id);
+    updateComposer();
   }
-  if (startGuided) await act("next", {}, {focus: false});
+  if (updated.adaptive && target.phase !== "plan" && updated.phase === "plan" && updated.mode === "guided") {
+    await act("next", {}, {focus: false, target: updated});
+  }
   return true;
 }
 
 function renderCommands() {
-  const match = input.value.match(/^\/([a-z]*)$/i);
-  slashChoices = match && !slashDismissed && !pending ? commands.filter(([name]) => name.startsWith(match[1].toLowerCase())) : [];
+  const match = input.value.trimStart().match(/^\/([a-z]*)$/i);
+  slashChoices = match && !slashDismissed ? commands.filter(([name]) => name.startsWith(match[1].toLowerCase())) : [];
   slashIndex = Math.max(0, Math.min(slashIndex, slashChoices.length - 1));
   const open = slashChoices.length > 0;
   $("command-popup").hidden = !open;
@@ -315,17 +374,24 @@ function renderCommands() {
 }
 
 function clearCommand() {
-  input.value = "";
+  if (!restoreCommandDraft()) input.value = "";
   slashDismissed = true;
   updateComposer();
 }
 
+function restoreCommandDraft() {
+  if (commandDraft === null) return false;
+  input.value = commandDraft;
+  commandDraft = null;
+  return true;
+}
+
 async function runCommand(name, argument = "") {
-  if (pending || !ready) return;
   const mode = name === "learn" ? "guided" : name === "discovery" ? "discovery" : null;
   slashDismissed = true;
   updateComposer();
   if (argument && (chat || !mode)) {
+    if (commandDraft !== null) clearCommand();
     notice(`Команда /${name} здесь не принимает текст. Отправьте сообщение отдельно.`, true);
     return;
   }
@@ -339,18 +405,26 @@ async function runCommand(name, argument = "") {
       focusComposer();
     }
   } else if (mode) {
-    await act("set_mode", {mode}, {consume: true});
+    if (waitingFor()) {
+      clearCommand();
+      notice("Сменить режим можно после ответа в этом чате.");
+      return;
+    }
+    const preserving = commandDraft !== null;
+    if (preserving) clearCommand();
+    await act("set_mode", {mode}, {consume: !preserving});
   } else if (commands.some(([value]) => value === name)) {
     clearCommand();
     openUtility(name);
   } else {
+    if (commandDraft !== null) clearCommand();
     notice(`Команда /${name} не найдена. Нажмите / слева, чтобы открыть список.`, true);
   }
 }
 
 function submitMessage() {
   const text = input.value.trim();
-  if (!text || pending || !ready) return;
+  if (!text) return;
   if (slashChoices.length) return runCommand(slashChoices[slashIndex][0]);
   const command = text.match(/^\/([a-z]+)(?:\s+([\s\S]*))?$/i);
   if (command) return runCommand(command[1].toLowerCase(), command[2]?.trim());
@@ -358,6 +432,8 @@ function submitMessage() {
     notice("Введите название команды или снова откройте список кнопкой /.");
     return;
   }
+  if (pending || !ready || waitingFor()) return;
+  if ([...text].length > messageLimit) return notice(`Сообщение может содержать до ${messageLimit.toLocaleString("ru")} символов.`, true);
   if (!chat) return start("live", text);
   if (chat.battle?.open) return act("battle_reply", {answer: text}, {consume: true});
   if (chat.phase === "clarify") return act("clarify", {answer: text}, {consume: true});
@@ -548,7 +624,7 @@ function renameChat(item) {
     try {
       const renamed = await api(pathFor(item.id), "PATCH", {title});
       if (chat?.id === item.id) chat = renamed;
-      await refreshHistory();
+      rememberChat(renamed);
       if (panel.open) panel.close();
       renderWorkspace({scroll: false});
       announce("Название чата сохранено.");
@@ -683,7 +759,10 @@ input.addEventListener("input", () => {
 });
 input.addEventListener("keydown", event => {
   if (event.isComposing) return;
-  if (slashChoices.length && ["ArrowUp", "ArrowDown", "Escape", "Tab"].includes(event.key)) {
+  if (event.key === "Escape" && commandDraft !== null) {
+    event.preventDefault();
+    clearCommand();
+  } else if (slashChoices.length && ["ArrowUp", "ArrowDown", "Escape", "Tab"].includes(event.key)) {
     if (event.key === "Escape") {
       event.preventDefault();
       slashDismissed = true;
@@ -704,7 +783,9 @@ input.addEventListener("keydown", event => {
   }
 });
 document.addEventListener("pointerdown", event => {
-  if (slashChoices.length && !$("composer").contains(event.target)) {
+  if (commandDraft !== null && !$("composer").contains(event.target)) {
+    clearCommand();
+  } else if (slashChoices.length && !$("composer").contains(event.target)) {
     slashDismissed = true;
     renderCommands();
   }
@@ -728,14 +809,14 @@ $("ask-toggle").addEventListener("click", () => {
   focusComposer();
 });
 $("slash").addEventListener("click", () => {
-  if (slashChoices.length) {
+  if (slashChoices.length || commandDraft !== null) {
+    restoreCommandDraft();
     slashDismissed = true;
-  } else if (!input.value.trim() || /^\/[a-z]*$/i.test(input.value)) {
+  } else {
+    if (input.value.trim() && !/^\/[a-z]*$/i.test(input.value.trimStart())) commandDraft = input.value;
     input.value = "/";
     slashDismissed = false;
     slashIndex = 0;
-  } else {
-    notice("Чтобы открыть список команд, введите / в пустом поле.");
   }
   updateComposer();
   focusComposer();

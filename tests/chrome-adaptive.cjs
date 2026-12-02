@@ -102,7 +102,55 @@ async function run() {
 
     await page.goto(root.href, {waitUntil: "networkidle0"});
     await visible("#welcome");
-    const goalA = "Хочу изучить Python с нуля. Я ничего не знаю о программировании";
+    const slowGoal = "Медленный учебный чат";
+    await send(slowGoal);
+    await contains("#chat-title", slowGoal);
+    await page.waitForFunction(() => document.querySelector("#transcript").getAttribute("aria-busy") === "true");
+    await page.type("#message", "/");
+    assert.equal(await page.$$eval("#command-list [role=option]", nodes => nodes.length), 7);
+    await page.type("#message", "ma");
+    assert.equal(await page.$eval("#cmd-map", node => node.getAttribute("aria-selected")), "true");
+    await page.keyboard.press("Enter");
+    await contains("#panel[open] #panel-title", "SkillMap");
+    await closePanel();
+    await page.focus("#message");
+    await page.type("#message", "/");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.$eval("#command-popup", node => node.hidden), true);
+    await page.keyboard.press("Backspace");
+    await page.type("#message", "/re");
+    await page.click("#cmd-review");
+    await contains("#panel[open] #panel-title", "Повторение");
+    await closePanel();
+    await page.click("#new-chat");
+    await visible("#welcome");
+    await send("Длинная учебная цель. " + "Хочу понять принципы. ".repeat(120));
+    await contains("#transcript", "Какой результат нужен для длинной цели?");
+    await done();
+    assert.doesNotMatch(await text("#transcript"), /в этом медленном чате/);
+    await click(".history-open", slowGoal);
+    await contains("#transcript", "Какой результат нужен в этом медленном чате?");
+    await newChat();
+    const failingGoal = "Медленный сбой";
+    await send(failingGoal);
+    await contains("#chat-title", failingGoal);
+    await page.waitForFunction(() => document.querySelector("#transcript").getAttribute("aria-busy") === "true");
+    await page.click("#new-chat");
+    await visible("#welcome");
+    await click(".history-open", failingGoal);
+    await contains("#chat-title", failingGoal);
+    await contains("#notice[role=alert]", "Тестовый сбой после переключения");
+    await done();
+    await click("#transcript button", "Запросить ответ наставника");
+    await contains("#transcript", "После сбоя можно продолжить");
+    await done();
+    await page.type("#message", "Набранный черновик");
+    await page.click("#slash");
+    await visible("#cmd-map");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.$eval("#message", node => node.value), "Набранный черновик");
+    await newChat();
+    const goalA = "Хочу изучить Python с нуля. Никогда не программировал и ничего не знаю";
     await send(goalA);
     await contains(".plan-block", "Первый вывод в Python");
     await contains(".lesson-turn", "Как работает вывод");
@@ -120,6 +168,55 @@ async function run() {
     await contains("#active-card", 'print("Мир")');
     await done();
     assert.doesNotMatch(await text("#transcript"), /Диагностика/);
+    await send("Мир");
+    await contains("#transcript", "Подход применён верно");
+    await done();
+    await click("#transcript button", "Открыть практику");
+    await contains("#active-card", "Старт");
+    await done();
+    await send('print("Старт")');
+    await done();
+
+    await newChat();
+    await send("Хочу изучать программирование");
+    await contains("#transcript", "Какую задачу вы хотите решать");
+    await done();
+    assert.equal(await page.$("#active-card"), null);
+    await send("Хочу автоматизировать файлы.");
+    await contains("#active-card", "все файлы .txt");
+    await done();
+
+    await newChat();
+    await send("Я немного знаю Python. Знаком с переменными, условиями и циклами. Хочу научиться создавать самостоятельные программы");
+    await contains("#active-card", "чётные числа в списке");
+    await done();
+    assert.equal(await page.$(".plan-block"), null);
+    const evaluated = page.waitForResponse(r => r.url().endsWith("/actions") && r.request().method() === "POST");
+    const began = performance.now();
+    await send("Перебрать список, проверять остаток и увеличивать счётчик.");
+    const assessedResponse = await evaluated;
+    await contains(".plan-block", "Разделение программы");
+    await contains(".lesson-turn", "Выделяем отдельные действия");
+    await done();
+    console.log("Fixture diagnostic to first lesson browser ms:", Math.round(performance.now() - began),
+      "first HTTP action", assessedResponse.headers()["server-timing"]);
+
+    await newChat();
+    await send("Хочу изучить немецкий язык с абсолютного нуля");
+    await contains(".plan-block", "Приветствие по-немецки");
+    await contains(".lesson-turn", "Guten Morgen");
+    await done();
+    assert.equal(await page.$("#active-card"), null);
+    assert.doesNotMatch(await text("#transcript"), /Диагностика/);
+    await click("#transcript button", "Проверить понимание");
+    await contains("#active-card", "знакомому утром");
+    await done();
+    await send("Guten Morgen!");
+    await contains("#transcript", "Подход применён верно");
+    await done();
+    await click("#transcript button", "Открыть практику");
+    await contains("#active-card", "по-немецки утром");
+    await done();
 
     await newChat();
     const goalB = "Я знаю Python, функции и классы. Хочу изучить FastAPI";
@@ -152,7 +249,7 @@ async function run() {
     await done();
     await openPanel("map", "SkillMap");
     const states = () => page.$$eval(".topic-state", nodes => nodes.map(node => node.textContent));
-    assert.deepEqual(await states(), ["В процессе", "Не изучено", "Не изучено"]);
+    assert.deepEqual(await states(), ["В процессе изучения", "Не изучено", "Не изучено"]);
     await closePanel();
     await click("#transcript button", "Открыть практику");
     await contains("#active-card", "экран каталога");
@@ -162,7 +259,7 @@ async function run() {
     await contains("#transcript", "Вы показали путь запроса");
     await done();
     await openPanel("map", "SkillMap");
-    assert.deepEqual(await states(), ["Освоено", "В процессе", "Не изучено"]);
+    assert.deepEqual(await states(), ["Освоено", "В процессе изучения", "Не изучено"]);
     await closePanel();
 
     await send("/discovery");
@@ -226,7 +323,7 @@ async function run() {
     await send("Hello! My name is Max.");
     await done();
     await openPanel("map", "SkillMap");
-    assert.deepEqual(await states(), ["Освоено", "В процессе"]);
+    assert.deepEqual(await states(), ["Освоено", "В процессе изучения"]);
     await closePanel();
 
     await newChat();
@@ -255,7 +352,7 @@ async function run() {
     assert.equal(await cardId(), pending);
     assert.equal(await page.$eval("html", node => node.dataset.theme), "light");
     await openPanel("map", "SkillMap");
-    assert.deepEqual(await states(), ["Освоено", "В процессе", "Не изучено"]);
+    assert.deepEqual(await states(), ["Освоено", "В процессе изучения", "Не изучено"]);
     assert.deepEqual(errors, []);
   } finally {
     try {
@@ -267,7 +364,7 @@ async function run() {
   }
   await assert.rejects(fetch(new URL("api/status", root), {signal: AbortSignal.timeout(4000)}),
     "The test server must stop listening, including the Python worker on Windows");
-  console.log("Chrome (scripted model, NOT OpenRouter): scenarios A/B/C, mode switches, battle, map, review, notes/export, provider failure, restart passed.");
+  console.log("Chrome (scripted model, NOT OpenRouter): A–G, concurrent chats, mode switches, battle, map, review, notes/export, provider failure, restart passed.");
 }
 
 run().catch(error => {

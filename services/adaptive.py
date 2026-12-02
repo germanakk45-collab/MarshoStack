@@ -2,7 +2,10 @@ import re
 from secrets import SystemRandom
 from typing import Literal
 
-from schemas import BeginnerTurn, Choice, GuidedLessonDraft, LessonDraft, Mode, ProbeTurn, Question, QuestionDraft
+from schemas import (
+    BeginnerTurn, Choice, ClarifyTurn, DiagnosticTurn, GuidedLessonDraft, IntakeTurn, LessonDraft,
+    Mode, PlanOnlyTurn, ProbeTurn, Question, QuestionDraft,
+)
 from services.llm import ProviderError, Tutor
 
 
@@ -27,30 +30,60 @@ def question(draft: QuestionDraft) -> Question:
     ))
 
 
-async def probe(tutor: Tutor, state: dict) -> ProbeTurn:
+async def probe(tutor: Tutor, state: dict, attempt: dict | None = None) -> ProbeTurn:
     clarifications = state["clarifications"]
     observations = state["observations"]
     declarations = [state["goal"], *(item["ответ"] for item in clarifications)]
     if any(explicit_beginner(text) for text in declarations):
         state["entry_level"] = "beginner"
-    context = {"цель": state["goal"], "уточнения": clarifications[-12:], "наблюдения": observations[-16:]}
+    details = (compact(clarifications[:-1], 7) + clarifications[-1:] if state["phase"] == "clarify"
+               else compact(clarifications, 8))
+    context = {"цель": state["goal"], "уточнения": details, "наблюдения": compact(observations, 12)}
     route = (
         "При plan сразу заполни topics: минимальный связанный маршрут от необходимых основ к цели, "
         "не переучивая явно знакомое. В requires укажи номера необходимых более ранних тем начиная с 1. "
         "В text дай короткое обоснование. Не заменяй topics текстовым списком."
     )
+    card_format = (
+        "В карточке choice перечисли три разных варианта, правильный вариант первым, reference объясняет его; "
+        "для open options пуст, reference — эталон. Не включай эталон в text или prompt. "
+    )
     result = None
-    if state.get("entry_level") != "beginner":
+    if attempt is not None:
         result = await tutor.generate(
-            "probe", "Выбери clarify — только недостающее уточнение цели или уровня; probe — один вопрос "
-            "об имеющемся опыте, только если ответ меняет маршрут; plan — как только ясно, с чего начать. "
-            "Укажи level=beginner, если пользователь явно не знаком с дисциплиной; в этом случае не используй probe. "
-            "Не спрашивай то, что уже есть в цели, уточнениях или наблюдениях. В карточке choice три разных варианта, "
-            "правильный первый, reference объясняет его; для open options пуст, reference — эталон. "
-            "Не включай эталон в text или prompt. " + route,
-            ProbeTurn, context,
+            "probe", "Сначала заполни diagnostic_assessment по ответу и эталону: допускай равнозначное рассуждение; "
+            "не выдавай самооценку за факт. Затем выбери следующий ход с учётом этого результата: если ответ "
+            "неверен, проверь более простую существенную предпосылку или уже планируй с неё. Не повторяй вопрос. "
+            "Задавай новую диагностику только если она меняет маршрут. " + card_format + route,
+            DiagnosticTurn, context | {"оцениваемый ответ": attempt},
         )
-        if result.level in {"beginner", "experienced"}:
+        observations.append({"question": attempt["вопрос"], "answer": attempt["ответ"],
+                             "outcome": result.diagnostic_assessment.outcome, "kind": "open"})
+    elif state.get("entry_level") != "beginner":
+        vague = not clarifications and re.fullmatch(
+            r"(?:я )?хочу (?:изучать|изучить|учить|освоить) программирование[.!]?",
+            " ".join(state["goal"].casefold().split()),
+        )
+        stalled = len(observations) >= 2 and all(
+            item["answer"].casefold() == "не знаю" and item["outcome"] == "uncertain" for item in observations[-2:]
+        )
+        schema = PlanOnlyTurn if stalled else ClarifyTurn if vague else ProbeTurn if observations else IntakeTurn
+        step = (
+            "Ответы «Не знаю» подряд показывают, что проверку не нужно усложнять. Составь план от доступных основ. "
+            if stalled else "Спроси только о желаемом результате, направлении или исходном уровне, без предметного теста. "
+            if vague else "Выбери только необходимое уточнение или одну диагностику заявленных знаний. "
+            "Карта допустима только после наблюдений, не по самооценке. "
+        )
+        result = await tutor.generate(
+            "probe", step + "Уточняй только то, что изменит маршрут. После правильного ответа можно усложнить "
+            "проверку, после неизвестного — упростить или спланировать от основ. "
+            "Укажи level=beginner, если пользователь явно не знаком с дисциплиной; в этом случае не используй probe. "
+            "Не спрашивай то, что уже есть в цели, уточнениях или наблюдениях. " + card_format + route,
+            schema, context,
+        )
+        if result.level == "experienced" or (result.level == "beginner" and not vague and not observations
+                and not any(re.search(r"\b(?:знаю|знаком[аы]?|владею|умею)\b", text.casefold())
+                            for text in declarations)):
             state["entry_level"] = result.level
     if result is None or (state.get("entry_level") == "beginner" and result.kind == "probe"):
         result = await tutor.generate(
@@ -75,7 +108,7 @@ BEGINNER = re.compile(
 )
 LEARNING_FROM_ZERO = re.compile(
     r"(?<!не )\b(?:изуч\w*|уч[иуе]\w*|выуч\w*|науч\w*|осво\w*|разобраться|нач(?:ина\w*|ать|ну))"
-    r"\b[^.!?,;]{0,80}(?<!не )\bс нуля\b"
+    r"\b[^.!?,;]{0,80}(?<!не )\bс (?:абсолютного )?нуля\b"
 )
 SHORT_SUBJECT_FROM_ZERO = re.compile(r"(?:[\w+#-]+ ){1,3}(?<!не )с нуля[.!]?")
 NO_KNOWLEDGE = re.compile(r"\bничего не знаю\b([^.!?,;]*)")
@@ -94,12 +127,17 @@ def explicit_beginner(text: str) -> bool:
                 re.fullmatch(r"(?:(?:я )?новичок|с нуля)[.!]?", normalized))
 
 
+def compact(items: list[dict], count: int, limit: int = 1800) -> list[dict]:
+    return [{key: value if not isinstance(value, str) or len(value) <= limit else value[:limit] + "…"
+             for key, value in item.items()} for item in items[-count:]]
+
+
 def background(state: dict) -> dict:
     return {
         "цель": state["goal"],
         "уровень": state.get("entry_level"),
-        "уточнения": state["clarifications"][-8:],
-        "наблюдения": state["observations"][-12:],
+        "уточнения": compact(state["clarifications"], 6),
+        "наблюдения": compact(state["observations"], 8),
         "маршрут": [{"тема": item["title"], "фокус": item["summary"], "освоено": item["material"] is not None}
                     for item in state["topics"]],
     }
@@ -111,7 +149,7 @@ async def lesson(tutor: Tutor, state: dict, topic: dict, *,
     prior = [event["card"] for event in state["transcript"] if event["kind"] == "card"
              and event["card"]["topic_id"] == topic["id"]]
     recent = [{"role": event["role"], "text": event["text"]} for event in state["transcript"][-12:]
-              if event["kind"] == "message"]
+              if event["kind"] == "message" and event.get("channel") != "lesson"]
     schema = LessonDraft
     if stage == "practice":
         role = "practice"
@@ -155,8 +193,8 @@ async def lesson(tutor: Tutor, state: dict, topic: dict, *,
         "текущая тема": topic["title"], "фокус темы": topic["summary"], "режим": mode, "этап": stage,
         "полный урок текущей темы": learning.get("guided_theory"),
         "пояснения текущей темы": learning["material"],
-        "предыдущие попытки": learning["attempts"],
-        "недавний диалог": recent,
+        "предыдущие попытки": compact(learning["attempts"], 5),
+        "недавний диалог": compact(recent, 6),
         "ранее показанные карточки": [
             {"вопрос": card["prompt"], "теория": card["theory"], "контекст": card["context"]}
             for card in prior[-6:]

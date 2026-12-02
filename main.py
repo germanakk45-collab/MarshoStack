@@ -1,6 +1,7 @@
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from time import perf_counter
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -13,6 +14,7 @@ from services.learning import Learning, LearningError
 from services.llm import ProviderError, Tutor
 
 ROOT = Path(__file__).resolve().parent
+JSON_BODY_LIMIT = 256 * 1024
 
 
 def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastAPI:
@@ -22,10 +24,16 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         db.initialize()
-        app.state.learning = Learning(db, tutor or Tutor())
+        provider = tutor or Tutor()
+        client = provider.http_client() if tutor is None else None
+        if client is not None:
+            provider.client = client
+        app.state.learning = Learning(db, provider)
         try:
             yield
         finally:
+            if client is not None:
+                await client.aclose()
             db.engine.dispose()
 
     app = FastAPI(title="MarshoStack", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -33,6 +41,7 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
 
     @app.middleware("http")
     async def browser_boundary(request: Request, call_next):
+        started = perf_counter()
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
             origin = request.headers.get("origin")
             if (origin is not None and origin != f"{request.url.scheme}://{request.headers.get('host')}"
@@ -44,7 +53,8 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
                 length = request.headers.get("content-length", "")
                 if not length.isascii() or not length.isdigit():
                     return JSONResponse({"detail": "Не указана длина запроса."}, status_code=411)
-                if len(length) > 5 or int(length) > 8192 or len(await request.body()) > 8192:
+                if (len(length) > len(str(JSON_BODY_LIMIT)) or int(length) > JSON_BODY_LIMIT
+                        or len(await request.body()) > JSON_BODY_LIMIT):
                     return JSONResponse({"detail": "Запрос слишком длинный."}, status_code=413)
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -54,6 +64,7 @@ def create_app(db_path: Path | None = None, tutor: Tutor | None = None) -> FastA
         )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
+            response.headers["Server-Timing"] = f"app;dur={(perf_counter() - started) * 1000:.1f}"
         return response
 
     @app.exception_handler(LearningError)

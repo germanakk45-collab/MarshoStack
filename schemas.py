@@ -7,7 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, String
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1400)]
 TheoryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=18000)]
-AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1400)]
+MESSAGE_LIMIT = 20_000
+AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MESSAGE_LIMIT)]
+GoalText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MESSAGE_LIMIT)]
 Mode = Literal["guided", "discovery"]
 Source = Literal["demo", "live"]
 
@@ -17,7 +19,7 @@ class StrictModel(BaseModel):
 
 
 class StartLesson(StrictModel):
-    goal: Short
+    goal: GoalText
     source: Source
     mode: Mode | None = None
 
@@ -205,6 +207,21 @@ class BeginnerTurn(ProbeTurn):
     question: None = None
 
 
+class IntakeTurn(ProbeTurn):
+    kind: Literal["clarify", "probe"]
+    topics: None = None
+
+
+class ClarifyTurn(IntakeTurn):
+    kind: Literal["clarify"]
+    question: None = None
+
+
+class PlanOnlyTurn(BeginnerTurn):
+    kind: Literal["plan"]
+    topics: list[TopicPlan] = Field(min_length=1, max_length=8)
+
+
 class RouteDraft(StrictModel):
     assessment: Short
     first_title: Short
@@ -224,6 +241,10 @@ class RouteDraft(StrictModel):
 class Assessment(StrictModel):
     outcome: Literal["correct", "incorrect", "uncertain"]
     feedback: Text
+
+
+class DiagnosticTurn(ProbeTurn):
+    diagnostic_assessment: Assessment
 
 
 class Hint(StrictModel):

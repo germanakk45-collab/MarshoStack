@@ -52,6 +52,7 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(requests[0].content)
         self.assertEqual(payload.get("provider"), {"require_parameters": True})
         self.assertEqual(payload["response_format"]["type"], "json_schema")
+        self.assertTrue(payload["response_format"]["json_schema"]["strict"])
         for invalid in (
             {"choices": [{"finish_reason": "length", "message": valid["choices"][0]["message"]}]},
             {"choices": [None]},
@@ -60,6 +61,42 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ProviderError) as error:
                 await generate(invalid)
             self.assertNotIn("test-not-a-secret", str(error.exception))
+
+    def test_strict_schema_requires_nullable_fields_without_defaults(self):
+        from services import llm
+
+        schema = schemas.ProbeTurn.model_json_schema()
+        self.assertTrue(hasattr(llm, "strict_output_schema"))
+        result = llm.strict_output_schema(schema)
+        self.assertEqual(set(result["required"]), set(result["properties"]))
+        self.assertNotIn("default", result["properties"]["topics"])
+        self.assertEqual(result["properties"]["topics"]["anyOf"][-1], {"type": "null"})
+        for definition in result["$defs"].values():
+            self.assertEqual(set(definition["required"]), set(definition["properties"]))
+
+    async def test_openrouter_probe_schema_requires_a_question_for_the_probe_branch(self):
+        requests = []
+        expected = {"kind": "probe", "text": "Один вопрос.", "level": "experienced", "topics": None,
+                    "question": {"kind": "open", "prompt": "Почему?", "reference": "Причина.", "options": []}}
+
+        def responder(request):
+            requests.append(request)
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps({"turn": expected}, ensure_ascii=False)}}]})
+
+        with patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                                     "MARSHO_LLM_MODEL": "deepseek/deepseek-v3.2",
+                                     "MARSHO_LLM_KEY": "test-not-a-secret"}):
+            tutor = Tutor()
+        client = httpx.AsyncClient(transport=httpx.MockTransport(responder))
+        with patch("services.llm.httpx.AsyncClient", return_value=client):
+            turn = await tutor.generate("probe", "Проверь понимание.", schemas.IntakeTurn, {})
+        self.assertEqual(turn.question.prompt, "Почему?")
+        body = json.loads(requests[0].content)["response_format"]["json_schema"]["schema"]
+        variants = [item["properties"] for item in body["properties"]["turn"]["anyOf"]]
+        self.assertEqual({variant["kind"]["const"] for variant in variants}, {"clarify", "probe"})
+        probe = next(variant for variant in variants if variant["kind"]["const"] == "probe")
+        self.assertEqual(probe["question"], {"$ref": "#/$defs/QuestionDraft"})
 
     def test_probe_and_plan_shapes(self):
         self.assertTrue(hasattr(schemas, "ProbeTurn"), "Adaptive probe output schema is missing")

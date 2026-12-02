@@ -25,10 +25,10 @@
   --border-strong: #595959;
   --text: #f3f3f3;
   --muted: #ababab;
-  --accent: #d6f59a;
-  --accent-ink: #1f2b13;
-  --accent-wash: #131209;
-  --keyword: #d6f59a;
+  --accent: #d2c5f5;
+  --accent-ink: #23202e;
+  --accent-wash: #29262f;
+  --keyword: #cbb8fb;
   --string: #f0c992;
   --number: #b7c8f3;
   --shadow: 0 16px 48px #0005;
@@ -38,18 +38,18 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --background: #fafaf9;
-  --sidebar: #f0f0ee;
+  --background: #f1f1f3;
+  --sidebar: #eaeaee;
   --surface: #fff;
-  --raised: #e9e9e6;
-  --border: #d6d6d2;
-  --border-strong: #a7a7a3;
-  --text: #20201e;
-  --muted: #595b54;
-  --accent: #3d571f;
+  --raised: #e3e3e9;
+  --border: #d6d6de;
+  --border-strong: #ababba;
+  --text: #111116;
+  --muted: #5a5a66;
+  --accent: #51416f;
   --accent-ink: #fff;
-  --accent-wash: #eef4e2;
-  --keyword: #3d571f;
+  --accent-wash: #ece7f4;
+  --keyword: #574193;
   --string: #804710;
   --number: #2e528f;
   --shadow: 0 16px 48px #26262022;
@@ -165,6 +165,20 @@ code, kbd { font-family: ui-monospace, Consolas, monospace; }
 .sidebar-bottom { margin-top: auto; }
 .about { padding: 4px 8px; color: var(--muted); }
 .about a:not(:hover) { text-decoration: none; }
+.about {display:grid;gap:4px}
+.studio-signature {display:inline-flex;align-items:center;gap:8px;margin-bottom:16px;font-size:.75rem;line-height:1rem;text-transform:uppercase;letter-spacing:.13em;font-weight:600}
+.studio-signature::before {content:"";width:8px;height:8px;border-radius:50%;background:#a78bfa}
+.welcome .heading-4 {letter-spacing:-.055em;font-size:2.25rem;line-height:2.5rem}
+.workspace .lesson-turn {padding:24px;border:1px solid var(--border);border-radius:16px;background:var(--surface)}
+.workspace .lesson-turn .turn-title {margin:8px 0 16px;letter-spacing:-.04em}
+.workspace .lesson-turn .rich .heading-6 {margin-top:24px;letter-spacing:-.035em}
+.workspace .lesson-block {background:var(--surface)}
+.workspace .block-label,.workspace .top-kicker {letter-spacing:.055em}
+.workspace .plan-block .block-label,.workspace .question-block .block-label {color:var(--accent)}
+.workspace .composer {box-shadow:0 8px 24px #1515240b}
+:root[data-theme="light"] .workspace :is(.send,.primary) {background:#19191f;color:#fff}
+@view-transition {navigation:auto}
+@media(prefers-reduced-motion:reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}
 .history-section { display: flex; flex-direction: column; min-height: 0; }
 .history-section h2 { padding: 0 8px 8px; color: var(--muted); }
 .history { overflow-y: auto; padding: 4px; margin: -4px; overscroll-behavior: contain; }

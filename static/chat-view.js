@@ -24,31 +24,20 @@ export const topicLabels = {unseen: "Не изучено", active: "В проц�
 export const activeCard = chat => chat && !chat.battle?.open ? chat.review.card || chat.card : null;
 
 function message(event, chat) {
-  const learner = event.role === "learner";
-  const row = el("article", learner ? "turn learner" : "turn tutor");
+  const row = el("article", "chapter-section");
   const lesson = event.channel === "lesson";
   if (lesson) row.classList.add("lesson-turn");
   if (event.channel === "battle") row.classList.add("battle-turn");
-  if (!learner) {
-    const mark = el("img", "turn-mark");
-    mark.src = "/static/mark.svg";
-    mark.alt = "";
-    mark.width = mark.height = 24;
-    row.append(mark);
-  }
   const body = el("div", "turn-body");
-  const label = event.channel === "battle" ? "Knowledge Battle" : "MarshoStack";
   const topicIndex = lesson ? chat.topics.findIndex(topic=>topic.title === event.title) : -1;
-  body.append(el("div", "turn-name caption-3", lesson ?
-    `Guided Learning  /  ${topicIndex < 0 ? "Урок" : "Урок " + String(topicIndex+1).padStart(2,"0")}` :
-    learner ? "Вы" : label));
+  if(lesson) body.append(el("p","folio-label",topicIndex<0 ? "Теория" : `Теория / Урок ${String(topicIndex+1).padStart(2,"0")}`));
   if (event.title) {
     const title = el(event.channel === "lesson" ? "h2" : "div",
       `turn-title title-3 ${event.tone === "success" ? "positive" : ""}`, event.title);
     if (event.tone === "success") title.prepend(icon("check"));
     body.append(title);
   }
-  const material = rich(event.text, learner ? "learner-text" : "");
+  const material = rich(event.text);
   if (lesson) {
     const sheet = el("div", "lesson-spread");
     const contents = el("nav","lesson-index");
@@ -75,23 +64,6 @@ function message(event, chat) {
   } else body.append(material);
   row.append(body);
   return row;
-}
-
-function plan(event) {
-  const block = el("article", "lesson-block plan-block");
-  block.append(el("div", "block-label caption-4", "Учебный маршрут"));
-  block.append(rich(event.assessment));
-  const list = el("ol", "route-list");
-  for (const [i, topic] of event.topics.entries()) {
-    const row = el("li", "route-row");
-    row.append(el("span", "route-number caption-3", String(i + 1)));
-    const about = el("div");
-    about.append(el("div", "title-3", topic.title), el("p", "body-6 muted", topic.summary));
-    row.append(about);
-    list.append(row);
-  }
-  block.append(list);
-  return block;
 }
 
 function cardView(card, chat, handlers, {active = false, compact = false} = {}) {
@@ -162,7 +134,7 @@ function cardView(card, chat, handlers, {active = false, compact = false} = {}) 
       submit.setAttribute("form",form.id);
       controls.append(submit);
     } else if (card.answer_kind === "open") {
-      controls.append(button("Ответить в чате", "quiet", handlers.focusAnswer, "chat"));
+      controls.append(button("Написать ответ", "quiet", handlers.focusAnswer, "chat"));
     }
     controls.append(button("Не знаю", "quiet", () => submit(review ? "review_unknown" : "unknown")));
     if (card.mode === "discovery" && card.hints.length < 3) {
@@ -233,24 +205,33 @@ export function chatView(chat, handlers) {
   const output = document.createDocumentFragment();
   const active = activeCard(chat);
   const events = chat.transcript;
-  let attached = false;
-  for (const [i, event] of events.entries()) {
-    if (event.kind === "message") output.append(message(event,chat));
-    else if (event.kind === "plan") output.append(plan(event));
-    else if (event.kind === "card") {
-      // Only a current card can act, even when an old card appears identical.
-      attached = i === events.length - 1 && active?.id === event.card.id;
-      output.append(cardView(attached ? active : event.card, chat, handlers, {active: attached}));
-    }
+  const latest = events.findLast(e=>e.kind==="message" && e.role!=="learner" &&
+    !e.text.startsWith("После диагностики продолжим в режиме "));
+  if(!chat.topics.length) {
+    output.append(el("h2","heading-5","Подготовка курса"));
+    if(active) output.append(cardView(active,chat,handlers,{active:true}));
+    if(latest && (!active || events.indexOf(latest)>events.findLastIndex(e=>e.kind==="card"))) output.append(message(latest,chat));
+    if(!active) output.append(continueRow(chat,handlers));
+    return output;
   }
-  if (active && !attached) {
-    if (events.some(event => event.kind === "card" && event.card.id === active.id)) {
-      output.append(cardView(active, chat, handlers, {active: true, compact: true}));
-    } else {
-      output.append(cardView(active, chat, handlers, {active: true}));
+  const lesson = events.findLast(e=>e.channel==="lesson" && e.title===chat.topics.find(t=>t.id===chat.current)?.title);
+  if(lesson && !chat.battle?.open && (!active || active.kind==="study")) output.append(message(lesson,chat));
+  if(active) output.append(cardView(active,chat,handlers,{active:true}));
+  const boundary = events.findLastIndex(e=>e.kind==="card" || e.channel==="lesson" || e.kind==="plan");
+  if(chat.battle?.open) {
+    const opening=events.findLastIndex(e=>e.channel==="battle" && e.title==="Knowledge Battle");
+    const arguments_=events.slice(Math.max(0,opening)).filter(e=>e.channel==="battle");
+    for (const [i,event] of arguments_.entries()) {
+      output.append(message({...event,title:i===0 ? "Тезис" : event.role==="learner" ? "Аргумент" : "Разбор аргумента"},chat));
     }
-  } else if (!active) {
-    output.append(continueRow(chat, handlers));
+    output.append(continueRow(chat,handlers));
+    return output;
   }
+  if(active) for(const [index,text] of active.hints.entries()) {
+    output.append(message({title:`Подсказка ${index+1} из 3`,text},chat));
+  }
+  const recent = events.slice(boundary+1).filter(e=>e.kind==="message" && e.role!=="learner" && !active?.hints.includes(e.text));
+  for(const event of recent.slice(-4)) output.append(message(event,chat));
+  if(!active) output.append(continueRow(chat,handlers));
   return output;
 }

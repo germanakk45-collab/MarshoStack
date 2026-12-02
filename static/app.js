@@ -1,5 +1,6 @@
 import {element as el, rich} from "./rich-text.js";
 import {activeCard, button, chatView, icon, modeLabels, topicLabels} from "./chat-view.js";
+import {drawMap} from "./knowledge-map.js";
 
 const $ = id => document.getElementById(id);
 const input = $("message");
@@ -16,6 +17,8 @@ const commands = [
 ];
 let status = null;
 let chat = null;
+let lessonOpen = false;
+let releaseMap;
 let chats = [];
 let pending = false;
 let viewVersion = 0;
@@ -103,16 +106,12 @@ function setSidebar(open, restore = false) {
 function renderHistory() {
   const list = $("history");
   list.replaceChildren();
-  if (!chats.length) list.append(el("p", "history-empty caption-5", "Здесь появятся сохранённые чаты."));
-  for (const item of chats) {
-    const row = el("div", `history-row${item.id === chat?.id ? " current" : ""}`);
-    const open = button(item.title, "history-open", () => selectChat(item.id));
-    if (item.id === chat?.id) open.setAttribute("aria-current", "true");
-    open.title = item.title;
-    const more = button("", "icon-btn history-more", () => openChatMenu(item), "more");
-    more.setAttribute("aria-label", `Действия: ${item.title}`);
-    row.append(open, more);
-    list.append(row);
+  if (!chat?.topics.length) list.append(el("p", "history-empty caption-5", "После диагностики здесь появятся темы маршрута."));
+  for (const [i,topic] of (chat?.topics || []).entries()) {
+    const open = button(`${i+1}. ${topic.title}`, "outline-topic body-5", () => openTopic(topic));
+    open.dataset.state=topic.status;
+    open.title=topicLabels[topic.status];
+    list.append(open);
   }
 }
 
@@ -143,12 +142,13 @@ function updateComposer() {
   const card = activeCard(chat);
   const waiting = waitingFor();
   const creating = !chat && starts.has(viewVersion);
+  for(const node of document.querySelectorAll("[data-template]")) node.disabled = !ready || creating;
   const inBattle = chat?.battle?.open;
   $("ask-toggle").hidden = !card;
   $("ask-toggle").setAttribute("aria-pressed", String(ask));
   $("ask-toggle").textContent = ask ? "Режим: вопрос" : "Спросить наставника";
   $("input-label").textContent = !chat ? "Учебная цель" : inBattle ? "Ваш аргумент" :
-    ask ? "Вопрос наставнику" : card?.answer_kind === "open" ? "Ответ в чате" : "Диалог с наставником";
+    ask ? "Вопрос наставнику" : card?.answer_kind === "open" ? "Ваш ответ" : "Вопрос или ответ";
   input.placeholder = !chat ? "Например, разобраться в рекурсии" :
     inBattle ? "Ваш аргумент или возражение" :
     chat.phase === "clarify" ? "Ответьте своими словами" :
@@ -156,8 +156,8 @@ function updateComposer() {
     card?.answer_kind === "open" ? "Напишите ваш ответ" : "Напишите сообщение";
   $("transcript").setAttribute("aria-busy", String(waiting));
   $("composer").dataset.pending = String(waiting || creating);
-  $("composer-help").textContent = waiting ? "Готовим ответ в этом чате…" :
-    creating ? "Создаём чат…" :
+  $("composer-help").textContent = waiting ? "Наставник готовит материал…" :
+    creating ? "Готовим маршрут…" :
     card?.answer_kind === "choice" && !ask ? "Выберите вариант в карточке" : "Enter — отправить";
   const commandInput = input.value.trimStart().startsWith("/");
   $("send").disabled = !input.value.trim() || (!commandInput && (pending || waiting || creating || !ready));
@@ -186,20 +186,57 @@ function updateContext() {
 }
 
 function renderWorkspace({scroll = true} = {}) {
-  $("studio").dataset.view = chat ? "chat" : "empty";
+  releaseMap?.();
+  releaseMap=null;
+  const stage = !chat ? "empty" : !chat.topics.length ? "diagnosis" : lessonOpen ? "lesson" : "map";
+  const map = stage === "map";
+  $("studio").dataset.view = stage;
+  $("stage-label").textContent = {empty:"Учебная студия",diagnosis:"Подготовка курса / Диагностика",map:"Учебный маршрут / SkillMap",lesson:"Учебный маршрут / Урок"}[stage];
   $("welcome").hidden = Boolean(chat);
   $("quick-start").hidden = Boolean(chat);
-  $("scroller").hidden = !chat;
-  $("open-map").hidden = !chat;
+  $("scroller").hidden = !chat || map;
+  $("open-map").hidden = stage !== "lesson";
+  $("knowledge-map").hidden = !map;
+  $("composer").hidden = map;
+  $("course-tools").hidden = !chat?.topics.length;
+  if(map) releaseMap=drawMap($("knowledge-map"),chat,openTopic);
+  else $("knowledge-map").replaceChildren();
   $("connect").hidden = Boolean(status?.live_available);
-  $("chat-title").textContent = chat?.title || "Новый чат";
+  $("chat-title").textContent = chat?.title || "Новая цель";
   $("chat-title").title = chat?.title || "";
   $("transcript").replaceChildren();
-  if (chat) $("transcript").append(chatView(chat, {act, openUtility, focusAnswer, solutions, submitSolution, updateComposer}));
+  if (chat && !map) $("transcript").append(chatView(chat, {act, openUtility, focusAnswer, solutions, submitSolution, updateComposer}));
   updateContext();
   renderHistory();
   updateComposer();
-  if (chat && scroll) scrollEnd();
+  if (chat && !map && scroll) scrollEnd();
+}
+
+function openTopic(topic) {
+  setSidebar(false);
+  const task = activeCard(chat);
+  if ((topic.status === "active" && (!task?.topic_id || task.topic_id===topic.id) && !chat.battle?.open)
+      || task?.topic_id === topic.id || (chat.battle?.open && chat.battle.topic_id === topic.id)) {
+    const lastTopic = chat.transcript.findLast(event => event.kind === "card")?.card.topic_id;
+    const feedbackForTopic = chat.feedback && (lastTopic === topic.id || chat.feedback.tone !== "success");
+    lessonOpen=true;
+    renderWorkspace({scroll:false});
+    if (!task && !chat.battle?.open && !waitingFor()) {
+      if(chat.phase === "plan") act("choose_mode",{mode:chat.mode || "guided"});
+      else if(chat.phase === "learning" && !chat.next_step && !feedbackForTopic) act("next");
+    }
+    return;
+  }
+  const sections=[muted(topicLabels[topic.status]),rich(topic.summary)];
+  if(topic.status==="active" && (task || chat.battle?.open)) sections.push(muted("Сначала завершите открытое задание или дискуссию."));
+  if(topic.requires.length) sections.push(muted("Предпосылки: "+topic.requires.map(id=>chat.topics.find(t=>t.id===id)?.title).join(", ")));
+  if(topic.status === "mastered") {
+    sections.push(rich(topic.material));
+    const practice=button("Открыть практику","primary",()=>act("practice",{topic_id:topic.id},{closePanel:true}));
+    practice.disabled=Boolean(task || chat.battle?.open || waitingFor());
+    sections.push(practice);
+  }
+  showPanel(topic.title,...sections);
 }
 
 function scrollEnd() {
@@ -235,6 +272,7 @@ function newChat() {
   restoreCommandDraft();
   drafts.set(chat?.id ?? "", input.value);
   chat = null;
+  lessonOpen=false;
   ask = false;
   startMode = null;
   slashDismissed = false;
@@ -258,6 +296,7 @@ async function selectChat(id, {focus = true} = {}) {
     restoreCommandDraft();
     drafts.set(chat?.id ?? "", input.value);
     chat = selection.updated && selection.updated.revision >= selected.revision ? selection.updated : selected;
+    lessonOpen=false;
     ask = false;
     input.value = drafts.get(id) || "";
     store("last-chat", id);
@@ -292,6 +331,7 @@ async function start(source, goal, mode = startMode) {
     rememberChat(created);
     if (viewVersion === version) {
       chat = created;
+      lessonOpen=false;
       store("last-chat", chat.id);
       drafts.delete("");
       input.value = "";
@@ -333,6 +373,8 @@ async function act(kind, extra = {}, {consume = false, focus = true, closePanel 
     if (opening?.id === id) opening.updated = updated;
     if (showing()) {
       chat = updated;
+      if (!target.topics.length && chat.topics.length) lessonOpen=false;
+      if (closePanel && ["practice","review_start","battle_start"].includes(kind)) lessonOpen=true;
       if (version === viewVersion && kind !== "ask") ask = false;
       if (version === viewVersion && closePanel && panel.open) panel.close();
       const newTheory = chat.transcript.at(-1)?.channel === "lesson";
@@ -366,9 +408,6 @@ async function act(kind, extra = {}, {consume = false, focus = true, closePanel 
   } finally {
     turns.delete(id);
     updateComposer();
-  }
-  if (updated.adaptive && target.phase !== "plan" && updated.phase === "plan" && updated.mode === "guided") {
-    await act("next", {}, {focus: false, target: updated});
   }
   return true;
 }
@@ -505,42 +544,23 @@ const muted = text => el("p", "body-6 muted", text);
 function openUtility(name) {
   const labels = {map: "SkillMap", review: "Повторение", notes: "Конспект", export: "Экспорт", battle: "Knowledge Battle"};
   const title = labels[name];
+  if(name === "map" && chat?.topics.length) {
+    if(panel.open) panel.close();
+    lessonOpen=false;renderWorkspace();return;
+  }
   if (!chat) {
     showPanel(title, muted("Сначала начните учебный чат. Здесь появятся материалы именно этого чата."));
     return;
   }
   const mastered = chat.topics.filter(topic => topic.status === "mastered");
   if (name === "map") {
-    const content = el("div", "utility-stack map-track-studio");
-    if (!chat.topics.length) content.append(muted("Маршрут появится, когда станут понятны цель и исходный уровень."));
-    for (const [i, topic] of chat.topics.entries()) {
-      const section = el("details", "topic-box");
-      section.open = true;
-      section.dataset.state = topic.status;
-      const header = el("summary", "topic-header");
-      header.append(el("h3", "title-3", `${i + 1}. ${topic.title}`));
-      header.append(el("span", `topic-state state-${topic.status} caption-4`, topicLabels[topic.status]));
-      section.append(header, muted(topic.summary));
-      if (topic.requires.length) {
-        const names = topic.requires.map(id => chat.topics.find(t => t.id === id)?.title).filter(Boolean);
-        section.append(el("p", "caption-5 muted", `Опирается на: ${names.join(", ")}`));
-      }
-      if (topic.status === "mastered") {
-        const practice = button("Практика", "quiet", () => act("practice", {topic_id: topic.id}, {closePanel: true}), "next");
-        practice.disabled = Boolean(chat.card || chat.review.card || chat.battle?.open);
-        section.append(practice);
-      }
-      content.append(section);
-    }
-    if (mastered.length && (chat.card || chat.review.card || chat.battle?.open)) {
-      content.append(muted("Чтобы открыть практику, завершите активное задание или дискуссию."));
-    }
-    showPanel(title, content);
+    showPanel(title,muted("Маршрут появится, когда станут понятны цель и исходный уровень."));
   } else if (name === "review") {
     const content = el("div", "utility-stack");
     if (chat.review.card) {
       content.append(button("Вернуться к карточке", "primary", () => {
         panel.close();
+        lessonOpen=true; renderWorkspace();
         scrollEnd();
         focusComposer();
       }));
@@ -591,6 +611,7 @@ function openUtility(name) {
     if (chat.battle?.open) {
       content.append(button("Вернуться в дискуссию", "primary", () => {
         panel.close();
+        lessonOpen=true; renderWorkspace();
         scrollEnd();
         focusComposer();
       }));
@@ -629,13 +650,18 @@ function searchChats() {
   function filter() {
     const term = field.value.trim().toLocaleLowerCase("ru");
     const found = chats.filter(item => `${item.title}\n${item.goal}`.toLocaleLowerCase("ru").includes(term));
-    results.replaceChildren(...found.map(item =>
-      button(item.title, "quiet utility-choice", () => selectChat(item.id), "chat")));
+    results.replaceChildren(...found.map(item => {
+      const row=el("div",`history-row${item.id===chat?.id ? " current" : ""}`);
+      const more=button("","icon-btn history-more",()=>openChatMenu(item),"more");
+      more.setAttribute("aria-label",`Действия: ${item.title}`);
+      row.append(button(item.title,"history-open",()=>selectChat(item.id)),more);
+      return row;
+    }));
     if (!found.length) results.append(muted(term ? "Ничего не найдено." : "Сохранённых чатов пока нет."));
   }
   field.addEventListener("input", filter);
   filter();
-  showPanel("Поиск по чатам", field, results);
+  showPanel("Мои маршруты", field, results);
   field.focus();
 }
 
@@ -878,6 +904,10 @@ for (const [id, utility] of [["quick-map","map"],["quick-notes","notes"]]) {
   });
 }
 $("demo").addEventListener("click", () => start("demo"));
+for(const node of document.querySelectorAll("[data-tool]")) node.addEventListener("click",()=>{
+  setSidebar(false);openUtility(node.dataset.tool);
+});
+for(const node of document.querySelectorAll("[data-template]")) node.addEventListener("click",()=>start("live",node.dataset.template));
 narrow.addEventListener("change", () => setSidebar(false));
 
 async function initialize() {

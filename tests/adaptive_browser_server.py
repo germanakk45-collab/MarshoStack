@@ -57,6 +57,13 @@ class BrowserFixture:
         if schema.__name__ == "ScopedAssessmentTurn":
             return schema.model_validate({"kind": "ready", "text": "Опора есть.", "diagnostic_assessment": CORRECT})
         goal = context.get("цель", "")
+        if schema.__name__ == "ClarifyTurn" and goal.startswith(("Хочу научиться программировать на Python",
+                "Хочу изучать английский для общения", "Хочу изучать испанский для общения")):
+            return schema(kind="clarify", text="С чем вы уже знакомы?")
+        if schema is BeginnerTurn and "испанский" in goal:
+            return schema(kind="plan", text="Начнём с знакомства.", topics=[
+                {"title":"Приветствие", "summary":"Поздороваемся по-испански.", "requires":[]},
+                {"title":"Представиться", "summary":"Назовём своё имя.", "requires":[1]}])
         if goal.startswith("Медленный сбой"):
             if self.fail_slow_once:
                 self.fail_slow_once = False

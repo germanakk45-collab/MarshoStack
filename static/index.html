@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <meta name="description" content="Персональный учебный маршрут, практика и обратная связь в одном чате.">
-  <title>MarshoStack · Учебный чат</title>
+  <title>MarshoStack · Карта знаний</title>
   <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/workspace.css">
+  <link rel="stylesheet" href="/static/map.css">
   <script type="module" src="/static/app.js"></script>
 </head>
 <body>
@@ -21,17 +22,23 @@
         <button id="close-sidebar" class="icon-btn mobile-only" type="button" aria-label="Закрыть список чатов" data-icon="close"></button>
       </div>
       <div class="sidebar-tools">
-        <button id="new-chat" class="sidebar-button new-chat" type="button"><span data-icon="compose"></span>Новый чат</button>
-        <button id="search-chats" class="sidebar-button" type="button"><span data-icon="search"></span>Поиск по чатам</button>
+        <button id="new-chat" class="sidebar-button new-chat" type="button"><span data-icon="compose"></span>Новая цель</button>
+        <button id="search-chats" class="sidebar-button" type="button"><span data-icon="search"></span>Мои маршруты</button>
       </div>
       <nav class="library-tools" aria-label="Учебные материалы">
         <h2 class="nav-caption">Библиотека</h2>
         <button id="quick-map" class="sidebar-button" type="button"><span data-icon="map"></span>SkillMap</button>
         <button id="quick-notes" class="sidebar-button" type="button"><span data-icon="notes"></span>My Notebook</button>
+        <details id="course-tools" hidden>
+          <summary class="sidebar-button">Инструменты курса</summary>
+          <button data-tool="review" class="sidebar-button" type="button">Повторение</button>
+          <button data-tool="battle" class="sidebar-button" type="button">Knowledge Battle</button>
+          <button data-tool="export" class="sidebar-button" type="button">Экспорт Markdown</button>
+        </details>
       </nav>
       <section class="history-section" aria-labelledby="history-heading">
-        <h2 id="history-heading" class="caption-4">Ваши чаты</h2>
-        <nav id="history" class="history" aria-label="История"></nav>
+        <h2 id="history-heading" class="caption-4">Содержание курса</h2>
+        <nav id="history" class="history" aria-label="Темы курса"></nav>
       </section>
       <div class="sidebar-bottom">
         <button id="settings" class="sidebar-button" type="button"><span data-icon="settings"></span>Настройки</button>
@@ -43,20 +50,21 @@
       <header class="topbar">
         <button id="open-sidebar" class="icon-btn mobile-only" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Открыть список чатов" data-icon="sidebar"></button>
         <div class="chat-heading">
-          <div class="caption-4 top-kicker">Рабочее пространство <span aria-hidden="true">/</span> Сессия</div>
+          <div class="caption-4 top-kicker" id="stage-label">Учебная студия</div>
           <div id="chat-title" class="title-3">Новый чат</div>
         </div>
-        <button id="open-map" class="quiet map-button" type="button" hidden><span data-icon="map"></span>SkillMap</button>
+        <button id="open-map" class="quiet map-button" type="button" hidden><span data-icon="map"></span>Вернуться к карте</button>
       </header>
       <div class="studio" id="studio" data-view="empty">
         <section class="welcome measure" id="welcome" aria-labelledby="welcome-title">
           <div class="welcome-copy">
             <p class="studio-signature" lang="en">Learning workspace</p>
-            <h1 id="welcome-title" class="heading-4" tabindex="-1">Чему хотите <span>научиться?</span></h1>
+            <h1 id="welcome-title" class="heading-4" tabindex="-1">Чему ты хочешь <span>научиться?</span></h1>
             <p>Опишите, что хотите уметь и с чем уже знакомы. Отсюда начнётся ваш учебный маршрут.</p>
           </div>
           <figure class="welcome-plate"><img src="/static/art/freedom-portal.webp" alt="" width="360" height="360"><figcaption>MarshoStack <span lang="en">Freedom of Learning</span></figcaption></figure>
         </section>
+        <section id="knowledge-map" aria-label="Карта знаний" hidden></section>
         <div class="scroller" id="scroller" tabindex="0" role="region" aria-label="Переписка">
           <div id="transcript" class="transcript measure"></div>
         </div>
@@ -79,6 +87,11 @@
             </div>
           </form>
           <div id="quick-start" class="quick-start">
+            <div class="templates" aria-label="Шаблоны целей">
+              <button type="button" data-template="Хочу научиться программировать на Python">Python</button>
+              <button type="button" data-template="Хочу изучать английский для общения">English</button>
+              <button type="button" data-template="Хочу изучать испанский для общения">Español</button>
+            </div>
             <button id="demo" class="quiet" type="button"><span data-icon="flask"></span>Офлайн пример: дроби</button>
             <button id="connect" class="quiet" type="button" hidden><span data-icon="settings"></span>Подключить модель</button>
           </div>

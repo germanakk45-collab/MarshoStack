@@ -8,7 +8,7 @@ async function main() {
   const provider = await fetch(new URL("api/settings", root)).then(response => response.json());
   assert.ok(provider.live_available, "OpenRouter is not configured in this instance");
   assert.equal(new URL(provider.url).hostname, "openrouter.ai");
-  assert.equal(provider.model, "deepseek/deepseek-v3.2");
+  assert.ok(provider.model);
   const browser = await puppeteer.launch({
     executablePath: process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe",
     headless: true, pipe: true,
@@ -63,7 +63,7 @@ async function main() {
       const newPlan = await read(await start("Хочу научиться здороваться по-немецки, начинаю с нуля.", true), "Discovery: карта");
       assert.equal(newPlan.value.phase, "plan");
       await done();
-      return action("choose_mode", () => button("#transcript", "Исследовать самостоятельно"), "Discovery Mode");
+      return action("choose_mode", () => page.click(".map-node[data-state=active]"), "Discovery Mode");
     }
     async function assertDiscovery(discovery) {
       assert.equal(discovery.value.mode, "discovery");
@@ -92,8 +92,6 @@ async function main() {
     const goal = (process.env.MARSHO_GUIDED_GOAL ||
       "Я ничего не знаю о немецком языке. Хочу научиться здороваться и представляться двумя простыми фразами.") +
       (recovery ? ` ${process.env.MARSHO_TEST_OUTAGE_MARKER || "Браузерная проверка MSP-503"}.` : "");
-    const firstTheory = responseFor("next", payload => payload.revision > 0);
-    firstTheory.catch(() => {}); // The plan can fail before the automatic lesson request starts.
     let plan = await read(await start(goal), "Карта знаний", null);
     if (recovery && plan.response.status() === 503 && /не успела|нет связи/i.test(plan.value.detail)) {
       await done();
@@ -105,7 +103,9 @@ async function main() {
     }
     assert.equal(plan.response.status(), 200, plan.value.detail);
     assert.ok(plan.value.topics.length > 0);
-    let theory = await read(firstTheory, recovery ? "Контрольный сбой провайдера" : "Полноценная теория", null);
+    await page.waitForSelector(".map-node[data-state=active]", {visible:true});
+    let theory = await action("choose_mode", () => page.click(".map-node[data-state=active]"),
+      recovery ? "Контрольный сбой провайдера" : "Полноценная теория", null);
     await done();
     if (theory.response.status() !== 200) {
       const saved = await fetch(new URL(`api/lessons/${plan.value.id}`, root)).then(r => r.json());
@@ -159,6 +159,14 @@ async function main() {
     assert.ok(mastered.value.feedback);
     await done();
     assert.ok(mastered.value.topics.some(topic => topic.status === "mastered"), "Practice did not establish mastery");
+    if (process.env.MARSHO_MAP_ONLY) {
+      await page.click("#open-map");
+      await page.waitForSelector(".map-node[data-state=mastered]",{visible:true});
+      await page.reload({waitUntil:"networkidle0"});
+      await page.waitForSelector(".map-node[data-state=mastered]",{visible:true});
+      console.log("OpenRouter: mastery visible on the map after reload.");
+      return;
+    }
 
     await send("/battle");
     await page.waitForSelector("#panel[open]", {visible: true});

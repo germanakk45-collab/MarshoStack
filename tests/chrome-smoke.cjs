@@ -57,7 +57,7 @@ async function run() {
   try {
     await page.setViewport({width: 1440, height: 900});
     await page.goto(root, {waitUntil: "networkidle0"});
-    assert.equal(await text("h1"), "Чему хотите научиться?");
+    assert.equal(await text("h1"), "Чему ты хочешь научиться?");
     assert.ok(await noOverflow());
     if (output) await page.screenshot({path: join(output, "marshostack-desktop.png")});
 
@@ -76,7 +76,9 @@ async function run() {
     await answer("b");
     await contains("#active-card", "2 из 2");
     await answer("a");
-    await visible(".plan-block");
+    await visible(".map-node[data-state=active]");
+    await page.click(".map-node[data-state=active]");
+    await visible("#active-card");
 
     await page.click("#slash");
     await page.waitForFunction(() => document.querySelectorAll("#command-list [role=option]").length === 7);
@@ -97,22 +99,23 @@ async function run() {
     await visible("#active-card .card-theory");
     await done();
     assert.match(await text("#transcript"), /Подсказка 1 из 3/);
-    await answer("b");
+    await answer("c"); // Switching from Guided to Discovery requests a fresh exercise (1/3 and 1/9).
     await contains("#transcript", "Верно");
 
     await command("map");
-    await awaitPanel("SkillMap");
-    assert.deepEqual(await page.$$eval(".topic-state", nodes => nodes.map(n => n.textContent)),
-      ["Освоено", "В процессе изучения"]);
-    await closePanel();
+    await visible(".map-node[data-state=mastered]");
+    assert.deepEqual(await page.$$eval(".map-node", nodes => nodes.map(n => n.dataset.state)),
+      ["mastered", "active"]);
 
-    await command("battle");
+    await page.click("#course-tools summary");
+    await page.click('[data-tool="battle"]');
     await awaitPanel("Knowledge Battle");
     await clickText("#panel button", "Общий знаменатель");
     await page.waitForSelector("#panel[open]", {hidden: true});
     await done();
     await send("12 меньше 24 и кратно обоим знаменателям.");
     await contains("#transcript", "Хорошее возражение");
+    await contains("#transcript", "12 меньше 24");
     await done();
     await clickText("#transcript button", "Завершить дискуссию");
     await contains("#transcript", "Итог дискуссии");
@@ -124,8 +127,9 @@ async function run() {
     await answer("c");
     await contains("#transcript", "Маршрут пройден");
     await clickText("#transcript button", "Практика");
-    await awaitPanel("SkillMap");
-    await page.click(".topic-box:last-child button");
+    await visible(".map-node[data-state=mastered]");
+    await (await page.$$(".map-node")).at(-1).click();
+    await clickText("#panel button","Открыть практику");
     await contains("#active-card", "1/2 + 1/8");
     await done();
     await send("3/8");
@@ -151,6 +155,7 @@ async function run() {
     assert.match(await response.text(), /Итог дискуссии/);
     await closePanel();
 
+    await page.click("#search-chats");
     await page.click(".history-row.current .history-more");
     await clickText("#panel button", "Переименовать");
     await page.waitForSelector('input[aria-label="Название чата"]', {visible: true});
@@ -161,14 +166,14 @@ async function run() {
     await page.click("#new-chat");
     await visible("#welcome");
     await page.click("#search-chats");
-    await awaitPanel("Поиск по чатам");
+    await awaitPanel("Мои маршруты");
     await page.type('#panel input[type="search"]', "ПРОВЕРКА CHROME");
     await clickText("#panel button", "Дроби: проверка Chrome");
-    await contains("#transcript", "Итог дискуссии");
+    await visible(".map-node[data-state=mastered]");
     await done();
     await page.reload({waitUntil: "networkidle0"});
     await contains("#chat-title", "Дроби: проверка Chrome");
-    await contains("#transcript", "Результат верен.");
+    assert.equal(await page.$$eval(".map-node[data-state=mastered]", nodes => nodes.length),2);
 
     const richRendering = await page.evaluate(async () => {
       const {rich} = await import("/static/rich-text.js");
@@ -185,6 +190,7 @@ async function run() {
     assert.ok(await noOverflow());
     if (output) await page.screenshot({path: join(output, "marshostack-mobile.png")});
     await page.click("#open-sidebar");
+    await page.waitForFunction(()=>document.querySelector("#sidebar").getBoundingClientRect().left >= -1);
     await page.click("#settings");
     await awaitPanel("Настройки");
     await page.waitForSelector('input[name="key"]', {visible: true});
@@ -197,6 +203,8 @@ async function run() {
     assert.equal(await page.$eval("html", node => node.dataset.theme), "light");
 
     await page.click("#open-sidebar");
+    await page.waitForFunction(()=>document.querySelector("#sidebar").getBoundingClientRect().left >= -1);
+    await page.click("#search-chats");
     await page.click(".history-row.current .history-more");
     await clickText("#panel button", "Удалить");
     await clickText("#panel button", "Удалить чат");
@@ -209,7 +217,7 @@ async function run() {
     console.log("Chrome: offline chat, mode switching, hints, battle, practice, review, notes, export, persistence, history, themes and 390px layout passed.");
   } finally {
     for (const id of created) await fetch(new URL(`api/lessons/${id}`, root), {method: "DELETE"}).catch(() => {});
-    await browser.close();
+    const child=browser.process(); await browser.disconnect(); child.kill();
   }
 }
 

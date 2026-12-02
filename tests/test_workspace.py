@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from main import create_app
-from schemas import Assessment, ChatReply, GuidedLessonDraft, Hint, LessonDraft, ProbeTurn
+from schemas import Assessment, ChatReply, GuidedLessonDraft, Hint, LessonDraft, PlanOnlyTurn, ScopedTurn
 from services.llm import ProviderError
 
 
@@ -19,17 +19,24 @@ class FixtureModel:
         self.fail = False
 
     async def generate(self, role, instruction, schema, context):
+        if schema.__name__ == "LearnerProfile":
+            return schema(claimed=[{"topic": "условия", "source_id": "s1"}],
+                          difficulties=[], unfamiliar=[], goals=[])
+        if schema.__name__ == "ScopeReview":
+            return schema(allowed=True, measures_skill=True)
         self.calls.append((schema, context))
         if self.fail:
             raise ProviderError("Тестовая ошибка провайдера.")
-        if issubclass(schema, ProbeTurn):
-            evidence = context["наблюдения"]
+        if issubclass(schema, ScopedTurn):
+            evidence = context["результаты проверок"]
             if len(evidence) < 2:
                 return schema.model_validate({
-                    "kind": "probe", "text": "Уточним исходные знания.",
+                    "kind": "probe", "text": "Уточним исходные знания.", "scope_id": "k1",
                     "question": {"kind": "choice", "prompt": f"Что верно в случае {len(evidence) + 1}?",
                                  "reference": "Проверим на простом примере.", "options": ["Один", "Два", "Три"]},
                 })
+            return schema(kind="ready", text="Достаточно данных.")
+        if schema is PlanOnlyTurn:
             return schema.model_validate({
                 "kind": "plan", "text": "Ещё немного практики.",
                 "topics": [{"title": "Базовый случай", "summary": "Условие остановки.", "requires": []},
@@ -115,7 +122,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(restarted.get(self.url).json(), self.chat)
 
     def test_live_contract_carries_context_and_preserves_state_on_failure(self):
-        self.start("live")
+        self.start("live", goal="Знаю условия. Хочу разобраться в рекурсии.")
         self.act("next")
         for _ in range(2):
             self.assertEqual([o["id"] for o in self.chat["card"]["options"]], list("abc"))

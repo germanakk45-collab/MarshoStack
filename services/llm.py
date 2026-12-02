@@ -11,7 +11,10 @@ import httpx
 from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationError
 
-from schemas import Assessment, BattleOpening, BattleReply, GuidedLessonDraft, Hint, ProbeTurn, ProviderSettings
+from schemas import (
+    Assessment, BattleOpening, BattleReply, GuidedLessonDraft, GuidedLessonOutput, Hint, ProbeTurn, ProviderSettings,
+    ScopedTurn,
+)
 ROOT = Path(__file__).resolve().parents[1]
 T = TypeVar("T", bound=BaseModel)
 log = logging.getLogger("uvicorn.error")
@@ -45,17 +48,54 @@ def probe_output_schema(raw: dict) -> dict:
     branches = []
     for kind in allowed:
         fields = dict(properties, kind={"type": "string", "const": kind})
-        for field in ("question", "topics"):
-            if (kind, field) not in {("probe", "question"), ("plan", "topics")}:
+        for field, active in {"question": "probe", "topics": "plan",
+                              **({"scope_id": "probe"} if "topics" not in fields else {})}.items():
+            if field not in fields:
+                continue
+            if kind != active:
                 fields[field] = {"type": "null"}
             elif "anyOf" in fields[field]:
                 fields[field] = next(option for option in fields[field]["anyOf"] if option.get("type") != "null")
+        if "scope_id" in fields and kind != "probe":
+            fields["scope_id"] = {"type": "null"}
         branches.append({"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False})
     result = {"type": "object", "properties": {"turn": {"anyOf": branches}},
               "required": ["turn"], "additionalProperties": False}
     if "$defs" in source:
         result["$defs"] = source["$defs"]
+        draft = result["$defs"].get("QuestionDraft")
+        if draft and "topics" not in properties:
+            variants = []
+            for kind, count in (("open", 0), ("choice", 3)):
+                fields = dict(draft["properties"], kind={"type": "string", "const": kind})
+                fields["options"] = fields["options"] | {"minItems": count, "maxItems": count}
+                variants.append(draft | {"properties": fields})
+            result["$defs"]["QuestionDraft"] = {"anyOf": variants}
     return result
+
+
+def validation_issues(error: ValueError, schema: dict) -> str:
+    if not isinstance(error, ValidationError):
+        return "json_invalid" if isinstance(error, json.JSONDecodeError) else "invalid_envelope"
+    fields = set()
+
+    def collect(value):
+        if isinstance(value, dict):
+            fields.update(value.get("properties", {}))
+            for child in value.values():
+                collect(child)
+        elif isinstance(value, list):
+            for child in value:
+                collect(child)
+
+    collect(schema)
+    fields.add("theory")  # Reconstructed from Guided sections before local validation.
+    issues = {
+        f"{'.'.join(str(part) if isinstance(part, int) or part in fields else '?' for part in item['loc']) or '<root>'}"
+        f":{item['type']}"
+        for item in error.errors(include_input=False, include_context=False, include_url=False)
+    }
+    return ", ".join(sorted(issues)[:8])
 
 
 def valid_endpoint(value: str) -> bool:
@@ -110,15 +150,26 @@ class Tutor:
     async def generate(self, role: str, instruction: str, schema: type[T], context: dict) -> T:
         if not self.available:
             raise ProviderError("ИИ не настроен. Укажите провайдер и модель в настройках или откройте офлайн-пример.")
-        expected = schema.model_json_schema()
         openrouter = urlsplit(self.url).hostname == "openrouter.ai"
-        wrapped = openrouter and issubclass(schema, ProbeTurn)
+        guided_sections = openrouter and schema is GuidedLessonDraft
+        expected = (GuidedLessonOutput if guided_sections else schema).model_json_schema()
+        wrapped = openrouter and issubclass(schema, (ProbeTurn, ScopedTurn))
         if wrapped:
             expected = probe_output_schema(expected)
         elif openrouter:
             expected = strict_output_schema(expected)
         context_json = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         budget = 12000 if schema is GuidedLessonDraft else 2048 if schema in {Assessment, Hint, BattleOpening, BattleReply} else 4096
+        lesson_format = ""
+        if guided_sections:
+            lesson_format = (
+                " Урок находится в sections: heading — название смыслового раздела без символов #, "
+                "lines — массив строк Markdown этого раздела. Ограждения блока кода, строки кода, строки таблицы "
+                "и отдельные абзацы помещай в отдельные элементы; пустая строка — пустой элемент. "
+                "Закрывай каждый блок кода. Не встраивай разделители строк в элементы массива."
+            )
+        elif schema is GuidedLessonDraft:
+            lesson_format = " Урок с заголовками Markdown и пояснениями находится в theory."
         data = {
             "model": self.model,
             "messages": [
@@ -130,6 +181,7 @@ class Tutor:
                     + self.prompts[role] + "\nТекущая операция: " + instruction
                     + "\nВерни один JSON-объект по заданной схеме; ключи и enum не переводи."
                     + (" Сам учебный ход находится внутри поля turn." if wrapped else "")
+                    + lesson_format
                 )},
                 {"role": "user", "content": context_json},
             ],
@@ -143,52 +195,77 @@ class Tutor:
         if openrouter:
             data["provider"] = {"require_parameters": True}
             data["response_format"]["json_schema"]["strict"] = True
-        started = perf_counter()
-        response_at = None
-        try:
-            request = {"headers": {"Authorization": f"Bearer {self.key}"} if self.key else {}, "json": data}
-            url = self.url + "/chat/completions"
-            if self.client is not None:
-                response = await self.client.post(url, **request)
-            else:
-                async with self.http_client() as client:
-                    response = await client.post(url, **request)
-            response_at = perf_counter()
-            response.raise_for_status()
-            candidate = response.json()["choices"][0]
-            if not isinstance(candidate, dict):
-                raise ValueError("Incomplete response")
-            if candidate.get("finish_reason") == "length":
-                raise ProviderError("Провайдер обрезал ответ. Прогресс сохранён; попробуйте ещё раз.")
-            if candidate.get("finish_reason") not in {"stop", None}:
-                raise ValueError("Incomplete response")
-            content = candidate["message"]["content"]
-            if wrapped:
-                parsed = json.loads(content)
-                if not isinstance(parsed, dict) or set(parsed) != {"turn"}:
-                    raise ValueError("Invalid probe envelope")
-                return schema.model_validate(parsed["turn"])
-            return schema.model_validate_json(content)
-        except httpx.TimeoutException as exc:
-            raise ProviderError("Модель не успела ответить. Прогресс не изменился. Попробуйте ещё раз.") from exc
-        except httpx.HTTPStatusError as exc:
-            code = exc.response.status_code
-            log.warning("Model API returned HTTP %s", code)
-            if code in {401, 403}:
-                raise ProviderError("Провайдер отклонил доступ. Проверьте ключ и разрешение на модель.") from exc
-            if code == 429:
-                raise ProviderError("Достигнут лимит модели. Попробуйте позже.") from exc
-            raise ProviderError("Провайдер отклонил запрос. Проверьте модель и поддержку JSON Schema.") from exc
-        except httpx.RequestError as exc:
-            raise ProviderError("Нет связи с моделью. Проверьте, запущен ли её сервер.") from exc
-        except (ValidationError, ValueError, IndexError, KeyError, TypeError) as exc:
-            # Не пишем во входящие логи ответы модели, материал урока или ключи.
-            codes = sorted({item["type"] for item in exc.errors()}) if isinstance(exc, ValidationError) else []
-            log.warning("Invalid model result for %s (%s)", schema.__name__, ", ".join(codes) or type(exc).__name__)
-            raise ProviderError("Модель вернула неполный или некорректный результат. Попробуйте ещё раз.") from exc
-        finally:
-            done = perf_counter()
-            elapsed = (response_at or done) - started
-            log.info("Model %s: API %.0f ms; validation %.1f ms; context %d bytes; output cap %d tokens",
-                     schema.__name__, 1000 * elapsed, 1000 * (done - started - elapsed),
-                     len(context_json.encode("utf-8")), budget)
+        async def complete(client: httpx.AsyncClient) -> T:
+            headers = {"Authorization": f"Bearer {self.key}"} if self.key else {}
+            for attempt in (1, 2):
+                started = perf_counter()
+                response_at = None
+                status = None
+                finish = None
+                usage = {}
+                try:
+                    response = await client.post(self.url + "/chat/completions", headers=headers, json=data)
+                    response_at, status = perf_counter(), response.status_code
+                    response.raise_for_status()
+                    result = response.json()
+                    if isinstance(result.get("usage"), dict):
+                        usage = result["usage"]
+                    candidate = result["choices"][0]
+                    finish = candidate.get("finish_reason")
+                    if finish == "length":
+                        raise ProviderError("Провайдер обрезал ответ. Прогресс сохранён; попробуйте ещё раз.")
+                    if finish not in ("stop", None) or candidate["message"].get("refusal"):
+                        raise ValueError("Incomplete response")
+                    content = candidate["message"]["content"]
+                    if not isinstance(content, str):
+                        raise ValueError("Missing completion text")
+                    try:
+                        if guided_sections:
+                            return GuidedLessonOutput.model_validate_json(content).to_draft()
+                        if wrapped:
+                            parsed = json.loads(content)
+                            if not isinstance(parsed, dict) or set(parsed) != {"turn"}:
+                                raise ValueError("Invalid probe envelope")
+                            return schema.model_validate(parsed["turn"])
+                        return schema.model_validate_json(content)
+                    except ValueError as exc:
+                        issues = validation_issues(exc, expected)
+                        retry = openrouter and attempt == 1 and finish == "stop"
+                        log.warning("Invalid model result for %s (%s); retry=%s", schema.__name__, issues, retry)
+                        if not retry:
+                            raise ProviderError("Модель вернула некорректный формат ответа. Прогресс сохранён.") from None
+                        data["messages"][0]["content"] += (
+                            "\nПредыдущий ответ не прошёл проверку формата (" + issues + "). "
+                            "Составь заново один объект строго по схеме: проверь обязательные поля, "
+                            "допустимые значения и количество элементов. Не добавляй текст снаружи JSON."
+                        )
+                except httpx.TimeoutException as exc:
+                    raise ProviderError("Модель не успела ответить. Прогресс не изменился. Попробуйте ещё раз.") from exc
+                except httpx.HTTPStatusError as exc:
+                    code = exc.response.status_code
+                    if code in {401, 403}:
+                        raise ProviderError("Провайдер отклонил доступ. Проверьте ключ и разрешение на модель.") from exc
+                    if code == 429:
+                        raise ProviderError("Достигнут лимит модели. Попробуйте позже.") from exc
+                    raise ProviderError("Провайдер отклонил запрос. Проверьте модель и поддержку JSON Schema.") from exc
+                except httpx.RequestError as exc:
+                    raise ProviderError("Нет связи с моделью. Проверьте, запущен ли её сервер.") from exc
+                except (ValueError, IndexError, KeyError, TypeError, AttributeError) as exc:
+                    log.warning("Invalid provider envelope for %s (%s)", schema.__name__, type(exc).__name__)
+                    raise ProviderError("Провайдер не вернул завершённый ответ. Прогресс сохранён.") from None
+                finally:
+                    done = perf_counter()
+                    elapsed = (response_at or done) - started
+                    tokens = [usage.get(name) for name in ("prompt_tokens", "completion_tokens")]
+                    log.info("Model %s attempt=%d HTTP=%s finish=%s API=%.0fms parse=%.1fms tokens=%s/%s cap=%d context_bytes=%d",
+                             schema.__name__, attempt, status,
+                             finish if finish in ("stop", "length", "content_filter", "error", "tool_calls", None) else "other",
+                             1000 * elapsed, 1000 * (done - started - elapsed),
+                             *(value if type(value) is int else None for value in tokens), budget,
+                             len(context_json.encode("utf-8")))
+            raise AssertionError("Completion attempts exhausted without a result")
+
+        if self.client is not None:
+            return await complete(self.client)
+        async with self.http_client() as client:
+            return await complete(client)

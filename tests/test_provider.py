@@ -1,13 +1,18 @@
 import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
+from uuid import uuid4
 
 import httpx
 
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 import schemas
+from main import create_app
 from schemas import ChoiceDraft, Hint, RouteDraft
 from services.llm import ProviderError, Tutor
 
@@ -98,6 +103,21 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
         probe = next(variant for variant in variants if variant["kind"]["const"] == "probe")
         self.assertEqual(probe["question"], {"$ref": "#/$defs/QuestionDraft"})
 
+    def test_scoped_question_and_ready_branches_have_distinct_required_shapes(self):
+        from services.llm import probe_output_schema
+
+        schema = probe_output_schema(schemas.ScopedTurn.model_json_schema())
+        branches = {item["properties"]["kind"]["const"]: item["properties"]
+                    for item in schema["properties"]["turn"]["anyOf"]}
+        self.assertEqual(branches["probe"]["scope_id"]["type"], "string")
+        self.assertEqual(branches["probe"]["question"], {"$ref": "#/$defs/QuestionDraft"})
+        self.assertEqual(branches["ready"]["scope_id"], {"type": "null"})
+        self.assertEqual(branches["ready"]["question"], {"type": "null"})
+        variants = {item["properties"]["kind"]["const"]: item["properties"]
+                    for item in schema["$defs"]["QuestionDraft"]["anyOf"]}
+        self.assertEqual(variants["open"]["options"]["maxItems"], 0)
+        self.assertEqual(variants["choice"]["options"]["minItems"], 3)
+
     def test_probe_and_plan_shapes(self):
         self.assertTrue(hasattr(schemas, "ProbeTurn"), "Adaptive probe output schema is missing")
         parse = schemas.ProbeTurn.model_validate
@@ -139,6 +159,144 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
             lesson | {"theory": "## Как это работает\n\nРазбор начинается с наблюдения."},
         )
         self.assertIn("Разбор", parsed.theory)
+
+    def test_guided_lesson_does_not_hide_later_sections_inside_an_unclosed_fence(self):
+        lesson = {"theory": "## Теория\n\nПояснение.\n\n```python\nprint(2)\n\n## Разбор\n\nЕщё пояснение.",
+                  "question": {"kind": "open", "prompt": "Зачем?", "reference": "Оцени рассуждение."},
+                  "ready_for_practice": True}
+        with self.assertRaisesRegex(ValidationError, "close all Markdown code blocks"):
+            schemas.GuidedLessonDraft.model_validate(lesson)
+
+    async def test_openrouter_guided_wire_does_not_depend_on_newlines_inside_strings(self):
+        requests = []
+        fields = {"question": {"kind": "open", "prompt": "Как это работает?", "reference": "Оцени рассуждение."},
+                  "ready_for_practice": True}
+
+        def responder(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            properties = payload["response_format"]["json_schema"]["schema"]["properties"]
+            if "sections" in properties:
+                # The provider can return every individual string on a single line.
+                content = fields | {"sections": [
+                    {"heading": "Вывод на экран", "lines": ["`print` показывает значение.", "",
+                                                          "```python", "print(2)", "```"]},
+                    {"heading": "Разбор", "lines": ["В этом примере программа выведет число 2."]},
+                ]}
+            else:
+                content = fields | {"theory": "## Вывод на экран `print` показывает значение. ## Разбор Пример."}
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps(content, ensure_ascii=False)}}]})
+
+        with patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                                     "MARSHO_LLM_MODEL": "deepseek/deepseek-v3.2",
+                                     "MARSHO_LLM_KEY": "test-not-a-secret"}):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            lesson = await tutor.generate("teacher", "Составь урок.", schemas.GuidedLessonDraft, {})
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(lesson.theory, "## Вывод на экран\n\n`print` показывает значение.\n\n"
+                         "```python\nprint(2)\n```\n\n## Разбор\n\nВ этом примере программа выведет число 2.")
+        self.assertIsNone(lesson.context)
+        self.assertEqual(lesson.question.prompt, "Как это работает?")
+
+    async def test_openrouter_corrects_invalid_content_once_without_echoing_it(self):
+        requests = []
+        results = iter(['{"unexpected":"PRIVATE_FIXTURE_NOT_FOR_LOG"}', '{"text":"Есть рабочая подсказка."}'])
+
+        def responder(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": next(results)}}]})
+
+        with patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                                     "MARSHO_LLM_MODEL": "deepseek/deepseek-v3.2",
+                                     "MARSHO_LLM_KEY": "test-not-a-secret"}):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            with self.assertLogs("uvicorn.error", "INFO") as logs:
+                hint = await tutor.generate("practice", "Дай подсказку.", Hint, {})
+        self.assertEqual(hint.text, "Есть рабочая подсказка.")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(requests[0]["response_format"], requests[1]["response_format"])
+        self.assertNotEqual(requests[0]["messages"][0]["content"], requests[1]["messages"][0]["content"])
+        self.assertNotIn("PRIVATE_FIXTURE_NOT_FOR_LOG", repr(requests[1]) + "\n".join(logs.output))
+
+    async def test_openrouter_does_not_retry_limited_or_incomplete_transport_results(self):
+        replies = [
+            (429, {"error": {"message": "rate limited"}}, 1),
+            (503, {"error": {"message": "service unavailable"}}, 1),
+            (200, {"choices": [{"finish_reason": "length", "message": {"content": '{"text":'}}]}, 1),
+            (200, {"choices": [{"finish_reason": "stop", "message": {"content": '{"text":'}}]}, 2),
+        ]
+        with patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                                     "MARSHO_LLM_MODEL": "deepseek/deepseek-v3.2",
+                                     "MARSHO_LLM_KEY": "test-not-a-secret"}):
+            tutor = Tutor()
+        for status, body, expected in replies:
+            calls = []
+
+            def responder(request):
+                calls.append(request)
+                return httpx.Response(status, json=body)
+
+            with self.subTest(status=status, expected=expected):
+                async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+                    tutor.client = client
+                    with self.assertRaises(ProviderError):
+                        await tutor.generate("practice", "Дай подсказку.", Hint, {})
+                self.assertEqual(len(calls), expected)
+
+    async def test_exhausted_guided_repair_keeps_the_plan_and_commits_one_lesson_on_recovery(self):
+        requests = []
+        sectioned = {"sections": [{"heading": "Начало", "lines": ["Пояснение с примером."]}],
+                     "question": {"kind": "open", "prompt": "Почему?", "reference": "Проверка понимания."},
+                     "ready_for_practice": True}
+
+        def responder(request):
+            name = json.loads(request.content)["response_format"]["json_schema"]["name"]
+            requests.append(name)
+            if name == "LearnerProfile":
+                content = {"claimed": [], "difficulties": [], "unfamiliar": [], "goals": []}
+            elif name == "BeginnerTurn":
+                content = {"turn": {"kind": "plan", "text": "Есть маршрут.", "topics": [
+                    {"title": "Первый шаг", "summary": "Понятие и применение.", "requires": []},
+                ]}}
+            elif requests.count("GuidedLessonDraft") <= 2:
+                content = sectioned | {"sections": []}
+            else:
+                content = sectioned
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps(content, ensure_ascii=False)}}]})
+
+        with patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                                     "MARSHO_LLM_MODEL": "deepseek/deepseek-v3.2",
+                                     "MARSHO_LLM_KEY": "test-not-a-secret"}):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            with tempfile.TemporaryDirectory() as directory:
+                with TestClient(create_app(Path(directory) / "repair.sqlite3", tutor), base_url="http://localhost") as app:
+                    created = app.post("/api/lessons", json={"source": "live", "goal": "Ничего не знаю о немецком."})
+                    self.assertEqual(created.status_code, 201, created.text)
+                    path = f"/api/lessons/{created.json()['id']}"
+                    begin = {"kind": "next", "revision": 0, "request_id": str(uuid4())}
+                    before = app.post(path + "/actions", json=begin).json()
+                    next_step = {"kind": "next", "revision": before["revision"], "request_id": str(uuid4())}
+                    self.assertEqual(app.post(path + "/actions", json=next_step).status_code, 503)
+                    self.assertEqual(app.get(path).json(), before)
+                    self.assertEqual(requests.count("GuidedLessonDraft"), 2)
+
+                    next_step["request_id"] = str(uuid4())
+                    recovered = app.post(path + "/actions", json=next_step)
+                    self.assertEqual(recovered.status_code, 200, recovered.text)
+                    self.assertEqual(recovered.json()["revision"], before["revision"] + 1)
+                    self.assertEqual(recovered.json()["next_step"], "check")
+                    self.assertEqual(sum(event.get("channel") == "lesson" for event in recovered.json()["transcript"]), 1)
+                    self.assertEqual(app.post(path + "/actions", json=next_step).json(), recovered.json())
+                    self.assertEqual(requests.count("GuidedLessonDraft"), 3)
 
     def test_adaptive_question_shape(self):
         self.assertTrue(hasattr(schemas, "QuestionDraft"), "Adaptive question output schema is missing")

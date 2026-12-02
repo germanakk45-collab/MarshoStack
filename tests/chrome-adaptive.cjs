@@ -183,7 +183,7 @@ async function run() {
     await done();
     assert.equal(await page.$("#active-card"), null);
     await send("Хочу автоматизировать файлы.");
-    await contains("#active-card", "все файлы .txt");
+    await contains(".plan-block", "Автоматизация файлов");
     await done();
 
     await newChat();
@@ -221,10 +221,10 @@ async function run() {
     await newChat();
     const goalB = "Я знаю Python, функции и классы. Хочу изучить FastAPI";
     await send(goalB);
-    await contains("#active-card", "через HTTP");
+    await contains("#active-card", "без return");
     await done();
     const fastApiId = await id();
-    await send("Браузер отправляет HTTP-запрос на адрес приложения.");
+    await send("None.");
     await contains(".plan-block", "Маршруты FastAPI");
     await contains(".lesson-turn", "JSON со списком книг");
     await done();
@@ -328,9 +328,11 @@ async function run() {
 
     await newChat();
     await send("Я знаю HTML и CSS, хочу изучить JavaScript");
-    await contains("#active-card", "нажатии на кнопку");
+    await contains("#active-card", "Как CSS выбирает элементы");
     await done();
-    await send("Сработает обработчик события.");
+    assert.doesNotMatch(await text("#active-card"), /JavaScript|addEventListener/);
+    assert.equal(await page.$(".plan-block"), null);
+    await send("Через селектор .notice.");
     await contains(".plan-block", "События JavaScript");
     await contains(".lesson-turn", "Что такое событие");
     assert.doesNotMatch(await text(".plan-block"), /Основы HTML|Основы CSS/);

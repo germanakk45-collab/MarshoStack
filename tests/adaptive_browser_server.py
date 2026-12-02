@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from main import create_app
 from schemas import (
-    Assessment, BattleOpening, BattleReply, BeginnerTurn, DiagnosticTurn, GuidedLessonDraft, Hint, LessonDraft, ProbeTurn,
+    Assessment, BattleOpening, BattleReply, BeginnerTurn, GuidedLessonDraft, Hint, LessonDraft, ProbeTurn,
 )
 from services.llm import ProviderError
 from test_adaptive import CHOICE_CHECK, CORRECT, GUIDED, PRACTICE, TOPICS
@@ -26,6 +26,36 @@ class BrowserFixture:
         self.fail_slow_once = True
 
     async def generate(self, role, instruction, schema, context):
+        if schema.__name__ == "LearnerProfile":
+            sources = context["фрагменты ученика"]
+            goal = sources["s1"]
+            claims = []
+            goals = []
+            if goal.startswith("Я знаю HTML и CSS"):
+                claims.append({"topic": "HTML и CSS", "source_id": "s1"})
+                goals.append({"topic": "JavaScript", "source_id": "s1"})
+            if goal.startswith("Я немного знаю Python"):
+                claims.append({"topic": "условия и циклы Python", "source_id": "s2"})
+            if goal.startswith("Я знаю Python, функции и классы"):
+                claims.append({"topic": "функции Python", "source_id": "s1"})
+                goals.append({"topic": "FastAPI", "source_id": "s2"})
+            return schema(claimed=claims, difficulties=[], unfamiliar=[], goals=goals)
+        if schema.__name__ == "ScopeReview":
+            return schema(allowed=True, measures_skill=True)
+        if schema.__name__ in {"FirstScopedTurn", "ScopedTurn"}:
+            assert not any(goal in repr(context) for goal in ("JavaScript", "FastAPI"))
+            scope = context["доступные навыки"][0]["тема"]
+            prompt, reference = {
+                "HTML и CSS": ("Как CSS выбирает элементы с классом notice?", "Через селектор .notice."),
+                "условия и циклы Python": ("Как посчитать чётные числа в списке?",
+                                          "Перебрать список и увеличить счётчик при делении на два без остатка."),
+                "функции Python": ("Что вернёт функция без return?", "None."),
+            }[scope]
+            return schema.model_validate({"kind": "probe", "text": "Проверим знакомый навык.",
+                                          "scope_id": "k1", "question": {"kind": "open",
+                                          "prompt": prompt, "reference": reference}})
+        if schema.__name__ == "ScopedAssessmentTurn":
+            return schema.model_validate({"kind": "ready", "text": "Опора есть.", "diagnostic_assessment": CORRECT})
         goal = context.get("цель", "")
         if goal.startswith("Медленный сбой"):
             if self.fail_slow_once:
@@ -52,24 +82,13 @@ class BrowserFixture:
                  "summary": "Применим уже известное в новой ситуации.", "requires": [1]},
             ])
         if issubclass(schema, ProbeTurn):
-            assessment = {"diagnostic_assessment": CORRECT} if schema is DiagnosticTurn else {}
             if experienced_python:
-                if not context["наблюдения"] and not assessment:
-                    return schema(kind="probe", text="Проверим, как вы связываете условие и цикл.",
-                                  question={"kind": "open", "prompt": "Как посчитать чётные числа в списке?",
-                                            "reference": "Перебрать список и увеличить счётчик при делении на два без остатка."})
-                return schema(kind="plan", text="Начнём с разделения программы на части.", **assessment, topics=[
+                return schema(kind="plan", text="Начнём с разделения программы на части.", topics=[
                     {"title": "Разделение программы", "summary": "Выделяем работу с данными и вывод.", "requires": []},
                     {"title": "Первая программа целиком", "summary": "Соединяем части.", "requires": [1]},
                 ])
             if javascript:
-                if not context["наблюдения"] and not assessment:
-                    return schema.model_validate({
-                        "kind": "probe", "text": "Используем знакомую разметку как основу.",
-                        "question": {"kind": "open", "prompt": "Что должно произойти при нажатии на кнопку?",
-                                     "reference": "Нажатие вызывает предусмотренное действие."},
-                    })
-                return schema(kind="plan", text="Разметку и стили не повторяем.", **assessment, topics=[
+                return schema(kind="plan", text="Разметку и стили не повторяем.", topics=[
                     {"title": "События JavaScript", "summary": "Реакция на нажатие.", "requires": []},
                     {"title": "Обновление страницы", "summary": "Меняем надпись без перезагрузки.", "requires": [1]},
                 ])
@@ -77,23 +96,10 @@ class BrowserFixture:
                 if not context["уточнения"]:
                     return schema(kind="clarify", text="Какую задачу вы хотите решать с помощью программирования?")
                 return schema.model_validate({
-                    "kind": "probe", "text": "Начнём с примера про файлы.",
-                    "question": {"kind": "open", "prompt": "Как можно обработать все файлы .txt в одной папке?",
-                                 "reference": "Перебрать имена файлов и отобрать нужное расширение."},
+                    "kind": "plan", "text": "Начнём с примера про файлы.",
+                    "topics": [{"title": "Автоматизация файлов", "summary": "Научимся выбирать файлы.", "requires": []}],
                 })
-            if not context["наблюдения"] and not assessment:
-                prompt = ("Write one sentence about how you usually get to work." if english else
-                          "В Python есть функция со списком книг. Что должен сделать браузер, чтобы вызвать её через HTTP?")
-                return schema.model_validate({
-                    "kind": "probe", "text": "Проверим навык на уровне A2." if english else "Python заново не проходим.",
-                    "question": {"kind": "open", "prompt": prompt,
-                                 "reference": "I usually go to work by bus." if english else "Отправить HTTP-запрос."},
-                })
-            topics = [{"title": "Повседневные поездки", "summary": "Описать привычку простым предложением.",
-                       "requires": []}] if english else TOPICS
-            return schema.model_validate({"kind": "plan", "text": "Закрепим Present Simple." if english else
-                                          "Свяжем знакомую функцию с HTTP и маршрутами FastAPI.", "topics": topics}
-                                         | assessment)
+            return schema(kind="plan", text="Свяжем знакомую функцию с HTTP и маршрутами FastAPI.", topics=TOPICS)
         if schema in {LessonDraft, GuidedLessonDraft}:
             if context["этап"] == "practice" and (german or python_beginner):
                 prompt, reference = ("Поздоровайтесь по-немецки утром.", "Guten Morgen!") if german else (

@@ -235,15 +235,16 @@ class Learning:
         s["_probe_text"] = result.text
         if result.question is not None:
             s["phase"] = "diagnosis"
-            s["card"] = new_card(adaptive.question(result.question), "diagnostic")
+            s["card"] = new_card(adaptive.question(result.question), "diagnostic", scope_id=result.scope_id)
         else:
             s["phase"] = "clarify"
             s["pending_clarification"] = result.text
 
-    async def accept_beginner_declaration(self, s: dict, answer: str) -> bool:
-        if s.get("engine_version") != 2 or s["phase"] != "diagnosis" or not adaptive.explicit_beginner(answer):
+    async def accept_profile_correction(self, s: dict, answer: str) -> bool:
+        if (s.get("engine_version") != 2 or s["phase"] != "diagnosis"
+                or not adaptive.declares_unfamiliar(answer)):
             return False
-        s["clarifications"].append({"вопрос": "Уровень в целевой дисциплине", "ответ": answer})
+        s["clarifications"].append({"вопрос": "Уточнение исходных знаний", "ответ": answer})
         await self.probe_turn(s)
         return True
 
@@ -383,7 +384,7 @@ class Learning:
     async def ask(self, s: dict, a: Action) -> None:
         if not a.answer:
             raise LearningError("Напишите вопрос для наставника.")
-        if await self.accept_beginner_declaration(s, a.answer):
+        if await self.accept_profile_correction(s, a.answer):
             return
         card = s.get("review_card") or s["card"]
         if s["source"] == "demo":
@@ -445,15 +446,17 @@ class Learning:
 
     async def answer(self, s: dict, a: Action) -> None:
         card = self.target(s, a)
-        unsure = a.kind == "unknown"
+        unsure = a.kind == "unknown" or (card["kind"] == "diagnostic" and a.answer
+                                         and a.answer.casefold().strip().rstrip(".!") == "не знаю")
         if not unsure and card["kind"] == "diagnostic" and card["question"]["kind"] == "open":
-            if await self.accept_beginner_declaration(s, a.answer):
+            if await self.accept_profile_correction(s, a.answer):
                 return
             if s.get("engine_version") == 2:
                 if not a.answer:
                     raise LearningError("Введите ответ.")
                 await self.probe_turn(s, {"вопрос": card["question"]["prompt"],
-                                          "эталон": card["question"]["reference"], "ответ": a.answer})
+                                          "эталон": card["question"]["reference"], "ответ": a.answer,
+                                          "навык": card.get("scope_id")})
                 return
         if unsure:
             grade, text = Assessment(outcome="uncertain", feedback="Ответ пока не известен."), "Не знаю"
@@ -462,7 +465,8 @@ class Learning:
         if card["kind"] == "diagnostic":
             observation = {"question": card["question"]["prompt"], "answer": text, "outcome": grade.outcome}
             if s.get("engine_version") == 2:
-                s["observations"].append(observation | {"kind": card["question"]["kind"]})
+                s["observations"].append(observation | {"kind": card["question"]["kind"],
+                                                         "scope_id": card.get("scope_id")})
                 await self.probe_turn(s)
                 return
             s["observations"].append(observation)

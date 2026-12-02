@@ -66,7 +66,7 @@ function message(event, chat) {
   return row;
 }
 
-function cardView(card, chat, handlers, {active = false, compact = false} = {}) {
+function cardView(card, chat, handlers, {active = false, compact = false, hideHint = false} = {}) {
   const block = el("article", "lesson-block question-block");
   block.dataset.cardId = card.id;
   block.dataset.kind = card.kind;
@@ -137,7 +137,7 @@ function cardView(card, chat, handlers, {active = false, compact = false} = {}) 
       controls.append(button("Написать ответ", "quiet", handlers.focusAnswer, "chat"));
     }
     controls.append(button("Не знаю", "quiet", () => submit(review ? "review_unknown" : "unknown")));
-    if (card.mode === "discovery" && card.hints.length < 3) {
+    if (!hideHint && card.mode === "discovery" && card.hints.length < 3) {
       controls.append(button(`Подсказка ${card.hints.length + 1}/3`, "quiet", () => submit("hint"), "hint"));
     }
     if (card.kind === "study" && card.mode === "discovery") {
@@ -201,6 +201,84 @@ function continueRow(chat, handlers) {
   return row;
 }
 
+// The public API encodes verdicts in feedback tone and title, not in
+// the free-form explanation. Never infer a score from the explanation.
+function isGradedEvent(event, previous) {
+  if (!event?.tone) return false;
+  if (event.tone === "success" || ["Уточните ответ", "Ещё одна попытка", "Разбор ответа"].includes(event.title)) return true;
+  const skipped = previous?.role === "learner" && /^не\s+знаю[.!]?$/iu.test(previous.text.trim());
+  return event.title === "Разберём этот шаг" && !skipped;
+}
+
+function latestCheck(chat, recent) {
+  for (const event of recent.toReversed()) {
+    const index = chat.transcript.indexOf(event);
+    if (!isGradedEvent(event, chat.transcript[index - 1])) continue;
+    for (const [feedback, review] of [[chat.review.feedback, true], [chat.feedback, false]]) {
+      if (!feedback || event.title !== feedback.title || event.text !== feedback.text || event.tone !== feedback.tone) continue;
+      const needsClarification = feedback.title === "Уточните ответ" || (review && feedback.title === "Разбор ответа" && chat.review.card);
+      return {outcome: feedback.tone === "success" ? "correct" : needsClarification ? "uncertain" : "incorrect", feedback, review};
+    }
+  }
+  return null;
+}
+
+function focusQuestion(handlers) {
+  const field = document.querySelector("#active-card :is(#solution, .option)");
+  if (field) field.focus();
+  else {
+    document.getElementById("active-card")?.scrollIntoView({block: "nearest"});
+    handlers.focusAnswer();
+  }
+}
+
+function checkResult(result, chat, active, handlers) {
+  const {outcome, feedback, review} = result;
+  const box = el("section", "check-result");
+  box.dataset.checkResult = outcome;
+  const label = {correct: "Верно!", incorrect: "Неверно. Попробуй ещё раз", uncertain: "Уточни ответ"}[outcome];
+  const title = el("h3", "title-3 check-title", label);
+  title.tabIndex = -1;
+  if (outcome === "correct") title.prepend(icon("check"));
+  box.append(title);
+  const explanation = rich(feedback.text);
+  const full = [...explanation.children].map(node => node.textContent).join(" ").replace(/\s+/g, " ").trim();
+  const first = new Intl.Segmenter("ru", {granularity: "sentence"}).segment(full).containing(0)?.segment.trim() || full;
+  const brief = first.length > 180 ? first.slice(0, 179).replace(/\s+\S*$/u, "") + "…" : first;
+  box.append(el("p", "body-6", brief));
+  if (feedback.theory || full !== brief) {
+    const details = el("details", "check-details");
+    details.append(el("summary", "body-5", "Объяснить подробнее"));
+    if (full !== brief) details.append(explanation);
+    if (feedback.theory) details.append(rich(feedback.theory));
+    box.append(details);
+  }
+  if (feedback.title === "Теперь самостоятельно") box.append(el("p", "body-6", feedback.title));
+  const actions = el("div", "inline-actions");
+  if (outcome === "correct") {
+    actions.append(button("Продолжить", "primary", () => {
+      if (active) focusQuestion(handlers);
+      else if (chat.phase === "complete") handlers.openUtility("map");
+      else handlers.act("next");
+    }, "next"));
+    if (chat.phase === "complete" && !active) actions.append(button("Конспект", "quiet", () => handlers.openUtility("notes")));
+  } else {
+    const retry = button("Попробовать снова", "primary", () => {
+      if (active) focusQuestion(handlers);
+      else handlers.act("next");
+    });
+    retry.disabled = review && active?.kind !== "review";
+    actions.append(retry);
+    const hint = button("Получить подсказку", "quiet", () => handlers.act("hint", {item_id: active.id}), "hint");
+    hint.disabled = review || active?.mode !== "discovery" || active.hints.length >= 3;
+    actions.append(hint);
+    if (hint.disabled) box.append(el("p", "caption-5 muted", "Подсказка для этого задания недоступна."));
+    if (retry.disabled) box.append(el("p", "caption-5 muted", "Повторение можно пройти в следующий запланированный срок."));
+  }
+  box.append(actions);
+  return box;
+}
+
 export function chatView(chat, handlers) {
   const output = document.createDocumentFragment();
   const active = activeCard(chat);
@@ -216,7 +294,6 @@ export function chatView(chat, handlers) {
   }
   const lesson = events.findLast(e=>e.channel==="lesson" && e.title===chat.topics.find(t=>t.id===chat.current)?.title);
   if(lesson && !chat.battle?.open && (!active || active.kind==="study")) output.append(message(lesson,chat));
-  if(active) output.append(cardView(active,chat,handlers,{active:true}));
   const boundary = events.findLastIndex(e=>e.kind==="card" || e.channel==="lesson" || e.kind==="plan");
   if(chat.battle?.open) {
     const opening=events.findLastIndex(e=>e.channel==="battle" && e.title==="Knowledge Battle");
@@ -227,11 +304,19 @@ export function chatView(chat, handlers) {
     output.append(continueRow(chat,handlers));
     return output;
   }
+  const recent = events.slice(boundary+1).filter(e=>e.kind==="message" && e.role!=="learner" && !active?.hints.includes(e.text));
+  const result = latestCheck(chat, recent);
+  if(active) output.append(cardView(active,chat,handlers,{active:true,hideHint:Boolean(result && !result.review && result.outcome !== "correct")}));
+  const otherMessages = recent.filter(event => {
+    const index = events.indexOf(event);
+    return !isGradedEvent(event, events[index-1]) &&
+      !(event.title === "Как это работает" && isGradedEvent(events[index-1], events[index-2]));
+  });
+  for(const event of otherMessages.slice(-4)) output.append(message(event,chat));
+  if(result) output.append(checkResult(result,chat,active,handlers));
   if(active) for(const [index,text] of active.hints.entries()) {
     output.append(message({title:`Подсказка ${index+1} из 3`,text},chat));
   }
-  const recent = events.slice(boundary+1).filter(e=>e.kind==="message" && e.role!=="learner" && !active?.hints.includes(e.text));
-  for(const event of recent.slice(-4)) output.append(message(event,chat));
-  if(!active) output.append(continueRow(chat,handlers));
+  if(!active && (!result || (result.review && result.outcome !== "correct"))) output.append(continueRow(chat,handlers));
   return output;
 }

@@ -186,7 +186,7 @@ async function run() {
     await send("Мир");
     await contains("#transcript", "Подход применён верно");
     await done();
-    await click("#transcript button", "Открыть практику");
+    await click('[data-check-result="correct"] button', "Продолжить");
     await contains("#active-card", "Старт");
     await done();
     await send('print("Старт")');
@@ -231,7 +231,7 @@ async function run() {
     await send("Guten Morgen!");
     await contains("#transcript", "Подход применён верно");
     await done();
-    await click("#transcript button", "Открыть практику");
+    await click('[data-check-result="correct"] button', "Продолжить");
     await contains("#active-card", "по-немецки утром");
     await done();
 
@@ -252,7 +252,7 @@ async function run() {
     await send("Сервер формирует ответ с данными.");
     await contains("#transcript", "Подход применён верно");
     await done();
-    await click("#transcript button", "Продолжить обучение");
+    await click('[data-check-result="correct"] button', "Продолжить");
     await contains("#active-card", "чтобы узнать об успехе");
     await done();
     const choice = await page.$$("#active-card .option");
@@ -269,7 +269,7 @@ async function run() {
     const states = () => page.$$eval(".map-node", nodes => nodes.map(node => node.dataset.state));
     assert.deepEqual(await states(), ["active", "unseen", "unseen"]);
     await openNode();
-    await click("#transcript button", "Открыть практику");
+    await click('[data-check-result="correct"] button', "Продолжить");
     await contains("#active-card", "экран каталога");
     await done();
     assert.doesNotMatch(await text("#active-card"), /сервер возвращает JSON/i);
@@ -337,7 +337,7 @@ async function run() {
     await page.keyboard.press("Enter");
     await contains("#transcript", "Подход применён верно");
     await done();
-    await click("#transcript button", "Открыть практику");
+    await click('[data-check-result="correct"] button', "Продолжить");
     await contains("#active-card", "Поздоровайтесь и представьтесь");
     await done();
     await send("Hello! My name is Max.");

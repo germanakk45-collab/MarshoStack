@@ -12,8 +12,8 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationError
 
 from schemas import (
-    Assessment, BattleOpening, BattleReply, GuidedLessonDraft, GuidedLessonOutput, Hint, ProbeTurn, ProviderSettings,
-    ScopedTurn,
+    Assessment, BattleOpening, BattleReply, GuidedLessonDraft, GuidedLessonOutput, Hint, LessonDraft, ProbeTurn,
+    ProviderSettings, ScopedTurn,
 )
 ROOT = Path(__file__).resolve().parents[1]
 T = TypeVar("T", bound=BaseModel)
@@ -72,6 +72,18 @@ def probe_output_schema(raw: dict) -> dict:
                 variants.append(draft | {"properties": fields})
             result["$defs"]["QuestionDraft"] = {"anyOf": variants}
     return result
+
+
+def gemini_string_enums(node) -> None:
+    """Keep string literals strict using the enum form supported by Gemini."""
+    if isinstance(node, dict):
+        if node.get("type") == "string" and isinstance(node.get("const"), str):
+            node["enum"] = [node.pop("const")]
+        for value in node.values():
+            gemini_string_enums(value)
+    elif isinstance(node, list):
+        for value in node:
+            gemini_string_enums(value)
 
 
 def validation_issues(error: ValueError, schema: dict) -> str:
@@ -158,6 +170,19 @@ class Tutor:
             expected = probe_output_schema(expected)
         elif openrouter:
             expected = strict_output_schema(expected)
+        if openrouter and self.model.startswith("google/gemini-"):
+            gemini_string_enums(expected)
+            if guided_sections:
+                # Google's grammar rejects this nested bound (too many states).
+                # GuidedLessonOutput still enforces the original limit locally.
+                expected["$defs"]["LessonSection"]["properties"]["lines"].pop("maxItems")
+            elif schema is LessonDraft and role == "practice":
+                # This stage is open-ended. Gemini otherwise emits choice options
+                # despite kind=open; Pydantic still rejects nonempty options.
+                question = expected["$defs"]["QuestionDraft"]
+                question["properties"]["kind"] = {"type": "string", "enum": ["open"]}
+                question["properties"].pop("options")
+                question["required"].remove("options")
         context_json = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
         budget = 12000 if schema is GuidedLessonDraft else 2048 if schema in {Assessment, Hint, BattleOpening, BattleReply} else 4096
         lesson_format = ""

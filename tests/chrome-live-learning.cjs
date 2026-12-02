@@ -149,7 +149,7 @@ async function main() {
     assert.ok(assessed.value.feedback);
     await done();
     assert.equal(assessed.value.next_step, "practice");
-    const practice = await action("next", () => button("#transcript", "Открыть практику"), "Самостоятельная практика");
+    const practice = await action("next", () => button('[data-check-result="correct"]', "Продолжить"), "Самостоятельная практика");
     assert.equal(practice.value.card.kind, "practice");
     assert.equal(practice.value.card.answer_kind, "open");
     console.log(`Практика: ${practice.value.card.answer_kind}`);

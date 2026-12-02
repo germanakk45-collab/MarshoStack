@@ -80,6 +80,13 @@ async function run() {
     await page.click(".map-node[data-state=active]");
     await visible("#active-card");
 
+    await answer("a");
+    const incorrect = '[data-check-result="incorrect"]';
+    await contains(`${incorrect} h3`, "Неверно. Попробуй ещё раз");
+    assert.equal(await page.$eval(`${incorrect} button:last-child`, node => node.disabled), true);
+    await clickText(`${incorrect} button`, "Попробовать снова");
+    await contains("#active-card", "1/3 и 1/9");
+
     await page.click("#slash");
     await page.waitForFunction(() => document.querySelectorAll("#command-list [role=option]").length === 7);
     await page.keyboard.press("ArrowDown");
@@ -99,8 +106,11 @@ async function run() {
     await visible("#active-card .card-theory");
     await done();
     assert.match(await text("#transcript"), /Подсказка 1 из 3/);
-    await answer("c"); // Switching from Guided to Discovery requests a fresh exercise (1/3 and 1/9).
-    await contains("#transcript", "Верно");
+    await contains("#active-card", "1/4 и 1/6"); // The second retry rotates back to the original exercise.
+    await answer("b");
+    await contains('[data-check-result="correct"] h3', "Верно!");
+    assert.ok(await page.$('[data-check-result="correct"] [data-icon="check"]'));
+    await visible('[data-check-result="correct"] button');
 
     await command("map");
     await visible(".map-node[data-state=mastered]");
@@ -121,19 +131,33 @@ async function run() {
     await contains("#transcript", "Итог дискуссии");
     await done();
 
-    await clickText("#transcript button", "Следующая тема");
+    await clickText('[data-check-result="correct"] button', "Продолжить");
     await contains("#active-card", "Сложите 1/4 и 1/6");
     await done();
     await answer("c");
     await contains("#transcript", "Маршрут пройден");
-    await clickText("#transcript button", "Практика");
+    await clickText('[data-check-result="correct"] button', "Продолжить");
     await visible(".map-node[data-state=mastered]");
     await (await page.$$(".map-node")).at(-1).click();
     await clickText("#panel button","Открыть практику");
     await contains("#active-card", "1/2 + 1/8");
     await done();
-    await send("3/8");
-    await contains("#transcript", "Ещё одна попытка");
+    await page.type("#solution", "3/8");
+    await page.click("#check-solution");
+    await contains(`${incorrect} h3`, "Неверно. Попробуй ещё раз");
+    const detail = `${incorrect} details`;
+    assert.equal(await page.$eval(detail, node => node.open), false);
+    await page.click(`${detail} summary`);
+    assert.match(await text(`${detail} .rich`), /Проверьте числа в каждом шаге/);
+    await clickText(`${incorrect} button`, "Попробовать снова");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "solution");
+    await clickText(`${incorrect} button`, "Получить подсказку");
+    await contains("#transcript", "Подсказка 1 из 3");
+    await done();
+    await send("три восьмых");
+    await contains('[data-check-result="uncertain"] h3', "Уточни ответ");
+    assert.equal(await page.$(incorrect), null);
+    assert.doesNotMatch(await text("#transcript"), /Проверьте числа в каждом шаге/);
     await done();
     await send("5/8");
     await contains("#transcript", "Результат верен.");

@@ -103,6 +103,108 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
         probe = next(variant for variant in variants if variant["kind"]["const"] == "probe")
         self.assertEqual(probe["question"], {"$ref": "#/$defs/QuestionDraft"})
 
+    async def test_gemini_openrouter_enforces_clarify_discriminator_with_string_enum(self):
+        requests = []
+
+        def responder(request):
+            payload = json.loads(request.content)
+            wire = payload["response_format"]["json_schema"]["schema"]
+            branch, = wire["properties"]["turn"]["anyOf"]
+            selector = branch["properties"]["kind"]
+            requests.append(payload)
+            # Google returned valid JSON with "question" under const, and "clarify" under enum.
+            kind = "clarify" if selector.get("enum") == ["clarify"] else "question"
+            content = {"turn": {"kind": kind, "text": "С чем вы уже знакомы?", "level": "unknown",
+                                "question": None, "scope_id": None, "topics": None}}
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps(content, ensure_ascii=False)}}]})
+
+        with patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                                     "MARSHO_LLM_MODEL": "google/gemini-3.1-flash-lite",
+                                     "MARSHO_LLM_KEY": "test-not-a-secret"}):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            result = await tutor.generate("probe", "Уточни исходный уровень.", schemas.ClarifyTurn, {})
+
+        self.assertEqual(result.kind, "clarify")
+        self.assertEqual(len(requests), 1)
+        payload, = requests
+        self.assertEqual(payload["provider"], {"require_parameters": True})
+        self.assertEqual(payload["response_format"]["type"], "json_schema")
+        self.assertIs(payload["response_format"]["json_schema"]["strict"], True)
+        branch, = payload["response_format"]["json_schema"]["schema"]["properties"]["turn"]["anyOf"]
+        self.assertEqual(branch["properties"]["kind"], {"type": "string", "enum": ["clarify"]})
+        self.assertEqual(set(branch["required"]), {"kind", "text", "level", "question", "scope_id", "topics"})
+        self.assertIs(branch["additionalProperties"], False)
+
+    async def test_gemini_guided_avoids_nested_wire_limit_but_still_enforces_it_locally(self):
+        requests = []
+
+        def responder(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            wire = payload["response_format"]["json_schema"]["schema"]
+            lines = wire["$defs"]["LessonSection"]["properties"]["lines"]
+            if "maxItems" in lines:
+                # The live Google endpoint rejected this nested bound before generation.
+                return httpx.Response(400, json={"error": {"code": 400, "message": "Too many schema states"}})
+            content = {"sections": [{"heading": "Пример",
+                                     "lines": ["Пояснение."] * (161 if len(requests) == 1 else 1)}],
+                       "context": None, "question": {"kind": "open", "prompt": "Почему?",
+                                                      "reference": "Причина.", "options": []},
+                       "ready_for_practice": True}
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps(content, ensure_ascii=False)}}]})
+
+        with patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                                     "MARSHO_LLM_MODEL": "google/gemini-3.1-flash-lite",
+                                     "MARSHO_LLM_KEY": "test-not-a-secret"}):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            result = await tutor.generate("teacher", "Составь урок.", schemas.GuidedLessonDraft, {})
+
+        self.assertEqual(result.theory, "## Пример\n\nПояснение.")
+        self.assertEqual(len(requests), 2)
+        wire = requests[0]["response_format"]["json_schema"]["schema"]
+        self.assertEqual(wire["properties"]["sections"]["maxItems"], 12)
+        section = wire["$defs"]["LessonSection"]
+        self.assertEqual(set(section["required"]), {"heading", "lines"})
+        self.assertEqual(section["properties"]["lines"]["minItems"], 1)
+
+    async def test_gemini_practice_schema_does_not_offer_options_for_an_open_question(self):
+        requests = []
+
+        def responder(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            schema = payload["response_format"]["json_schema"]["schema"]
+            fields = schema["$defs"]["QuestionDraft"]["properties"]
+            question = {"kind": "open", "prompt": "Напишите вывод.", "reference": "Оцени рассуждение."}
+            if "options" in fields or len(requests) == 1:
+                # The live model sent this combination, which must be rejected even on the new wire schema.
+                question["options"] = ["Один", "Два", "Три"]
+            content = {"context": "Есть три результата.", "theory": None, "question": question,
+                       "ready_for_practice": False}
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+                "message": {"content": json.dumps(content, ensure_ascii=False)}}]})
+
+        with patch.dict(os.environ, {"MARSHO_LLM_URL": "https://openrouter.ai/api/v1",
+                                     "MARSHO_LLM_MODEL": "google/gemini-3.1-flash-lite",
+                                     "MARSHO_LLM_KEY": "test-not-a-secret"}):
+            tutor = Tutor()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(responder)) as client:
+            tutor.client = client
+            result = await tutor.generate("practice", "Предложи открытую практику.", schemas.LessonDraft, {})
+        self.assertEqual(result.question.kind, "open")
+        self.assertEqual(result.question.options, [])
+        self.assertEqual(len(requests), 2)
+        wire = requests[0]["response_format"]["json_schema"]["schema"]["$defs"]["QuestionDraft"]
+        self.assertEqual(wire["properties"]["kind"], {"type": "string", "enum": ["open"]})
+        self.assertEqual(set(wire["required"]), {"kind", "prompt", "reference"})
+        self.assertIs(wire["additionalProperties"], False)
+
     def test_scoped_question_and_ready_branches_have_distinct_required_shapes(self):
         from services.llm import probe_output_schema
 

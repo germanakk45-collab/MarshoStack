@@ -382,7 +382,11 @@ async function act(kind, extra = {}, {consume = false, focus = true, closePanel 
       if (panel.open && $("panel-title").textContent === "SkillMap") openUtility("map");
       if (newTheory) $("transcript").querySelector(".lesson-turn:last-of-type")?.scrollIntoView({block: "start"});
       announce(chat.transcript.at(-1)?.kind === "card" ? "Новое задание в чате." : "Диалог обновлён.");
-      if (version === viewVersion && focus && !panel.open) focusComposer();
+      if (version === viewVersion && focus && !panel.open) {
+        const verdict = ["answer", "review_answer"].includes(kind) && $("transcript").querySelector("[data-check-result] h3");
+        if (verdict) verdict.focus();
+        else focusComposer();
+      }
     }
   } catch (error) {
     if (error.statusCode === 409 || (showing() && chat.busy) || opening?.id === id) {

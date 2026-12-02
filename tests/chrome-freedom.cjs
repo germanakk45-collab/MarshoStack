@@ -44,6 +44,12 @@ async function run(){
     await page.setViewport({width:1440,height:940});
     await page.goto(new URL("static/freedom.html",root).href,{waitUntil:"networkidle0"});
     await page.evaluate(()=>document.fonts.ready);
+    assert.equal(await page.$("#comparison"),null);
+    assert.equal(await page.$eval("#studio + section", section=>section.id),"technology");
+    assert.deepEqual(await page.$$eval(".technology-grid h3", headings=>headings.map(n=>n.textContent)),
+      ["HTML","CSS","JavaScript","Python","FastAPI","SQLite","OpenRouter"]);
+    assert.deepEqual(await page.$$eval(".technology-ai dt", terms=>terms.map(n=>n.textContent)),
+      ["ChatGPT","OpenCode","Superpowers"]);
     await shot("desktop");
     const motion = () => page.$$eval(".vapor i",nodes=>nodes.map(n=>[getComputedStyle(n).animationDuration,getComputedStyle(n).transform]));
     const first = await motion();
@@ -77,7 +83,17 @@ async function run(){
       assert.equal(await page.$eval("#mobile-menu",n=>n.open),false);
       assert.equal(new URL(page.url()).hash,"#path");
     }
-    await Promise.all([page.waitForNavigation({waitUntil:"networkidle0"}),page.click(".hero-actions .action")]);
+    await page.setViewport({width:1280,height:720});
+    for (const id of ["technology"]) {
+      await page.$eval(`#${id}`, node=>node.scrollIntoView());
+      const bounds = await page.$eval(`#${id}`, node=>{
+        const area=node.getBoundingClientRect(), content=node.firstElementChild.getBoundingClientRect();
+        return {height:area.height, top:content.top, bottom:content.bottom};
+      });
+      assert.ok(bounds.height>=720 && bounds.top>=-1 && bounds.bottom<=721,JSON.stringify({id,...bounds}));
+      await shot(id);
+    }
+    await Promise.all([page.waitForNavigation({waitUntil:"networkidle0"}),page.click("#technology .action")]);
     await page.waitForSelector("#composer",{visible:true});
     await page.waitForFunction(()=>{const n=document.querySelector("#slash"),r=n.getBoundingClientRect();return n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
     await page.click("#slash");

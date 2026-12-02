@@ -131,6 +131,12 @@ async function main() {
     assert.equal(check.value.card.kind, "study");
     await done();
     console.log(`Проверка: ${check.value.card.answer_kind}, вариантов: ${check.value.card.options.length}`);
+    if (process.env.MARSHO_PAUSE_AFTER_CHECK === "1") {
+      // Retain only this synthetic chat so an operator can answer the actual generated question.
+      ids.splice(ids.indexOf(check.value.id), 1);
+      console.log(`Тестовый чат для продолжения: ${check.value.id}`);
+      return;
+    }
     const cardText = check.value.card.prompt + " " + (check.value.card.context || "");
     const greeting = /вечер|abend/i.test(cardText) ? "Guten Abend" :
       /днём|днем|после обеда|tag\b|официальн/i.test(cardText) && !/утр|morgen/i.test(cardText) ? "Guten Tag" :

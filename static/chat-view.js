@@ -26,6 +26,7 @@ export const activeCard = chat => chat && !chat.battle?.open ? chat.review.card 
 function message(event) {
   const learner = event.role === "learner";
   const row = el("article", learner ? "turn learner" : "turn tutor");
+  if (event.channel === "lesson") row.classList.add("lesson-turn");
   if (!learner) {
     const mark = el("img", "turn-mark");
     mark.src = "/static/mark.svg";
@@ -37,7 +38,8 @@ function message(event) {
   const label = event.channel === "battle" ? "Knowledge Battle" : "MarshoStack";
   body.append(el("div", "turn-name caption-3", learner ? "Вы" : label));
   if (event.title) {
-    const title = el("div", `turn-title title-3 ${event.tone === "success" ? "positive" : ""}`, event.title);
+    const title = el(event.channel === "lesson" ? "h2" : "div",
+      `turn-title title-3 ${event.tone === "success" ? "positive" : ""}`, event.title);
     if (event.tone === "success") title.prepend(icon("check"));
     body.append(title);
   }
@@ -131,9 +133,12 @@ function continueRow(chat, handlers) {
     );
   } else if (chat.phase === "learning") {
     const label = chat.adaptive ?
-      (chat.next_step === "practice" ? "Открыть практику" : "Продолжить обучение") :
+      ({check: "Проверить понимание", practice: "Открыть практику"}[chat.next_step] || "Продолжить обучение") :
       (chat.feedback?.tone === "success" ? "Следующая тема" : "Продолжить обучение");
     row.append(button(label, "primary", () => handlers.act("next"), "next"));
+    if (chat.next_step === "check") {
+      row.append(button("Исследовать самостоятельно", "quiet", () => handlers.act("set_mode", {mode: "discovery"})));
+    }
   } else if (chat.phase === "complete") {
     row.append(
       button("Практика", "primary", () => handlers.openUtility("map"), "next"),

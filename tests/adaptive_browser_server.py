@@ -10,7 +10,7 @@ import uvicorn
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from main import create_app
-from schemas import Assessment, BattleOpening, BattleReply, Hint, LessonDraft, ProbeTurn
+from schemas import Assessment, BattleOpening, BattleReply, BeginnerTurn, GuidedLessonDraft, Hint, LessonDraft, ProbeTurn
 from services.llm import ProviderError
 from test_adaptive import CHOICE_CHECK, CORRECT, GUIDED, PRACTICE, TOPICS
 
@@ -23,8 +23,29 @@ class BrowserFixture:
 
     async def generate(self, role, instruction, schema, context):
         goal = context.get("цель", "")
-        english = "A2" in goal
+        english = "английский" in goal
+        python_beginner = "Python с нуля" in goal
+        javascript = "JavaScript" in goal
+        if schema is BeginnerTurn:
+            title = "Приветствие и имя" if english else "Первый вывод в Python"
+            summary = "Научимся здороваться и называть себя." if english else "Научимся показывать текст на экране."
+            return schema(kind="plan", text=summary, topics=[
+                {"title": title, "summary": summary, "requires": []},
+                {"title": "Первый короткий диалог" if english else "Сохранение текста",
+                 "summary": "Применим уже известное в новой ситуации.", "requires": [1]},
+            ])
         if schema is ProbeTurn:
+            if javascript:
+                if not context["наблюдения"]:
+                    return schema.model_validate({
+                        "kind": "probe", "text": "Используем знакомую разметку как основу.",
+                        "question": {"kind": "open", "prompt": "Что должно произойти при нажатии на кнопку?",
+                                     "reference": "Нажатие вызывает предусмотренное действие."},
+                    })
+                return schema(kind="plan", text="Разметку и стили не повторяем.", topics=[
+                    {"title": "События JavaScript", "summary": "Реакция на нажатие.", "requires": []},
+                    {"title": "Обновление страницы", "summary": "Меняем надпись без перезагрузки.", "requires": [1]},
+                ])
             if goal == "Хочу изучать программирование":
                 if not context["уточнения"]:
                     return schema(kind="clarify", text="Какую задачу вы хотите решать с помощью программирования?")
@@ -45,14 +66,34 @@ class BrowserFixture:
                        "requires": []}] if english else TOPICS
             return schema.model_validate({"kind": "plan", "text": "Закрепим Present Simple." if english else
                                           "Свяжем знакомую функцию с HTTP и маршрутами FastAPI.", "topics": topics})
-        if schema is LessonDraft:
-            if english:
+        if schema in {LessonDraft, GuidedLessonDraft}:
+            if context["этап"] == "practice" and english:
                 return schema.model_validate({
-                    "theory": "Для привычки используйте **I usually …**: I usually walk to the station.",
-                    "question": {"kind": "open", "prompt": "How do you usually get to the station?",
-                                 "reference": "I usually go to the station by bike."},
-                    "ready_for_practice": True,
+                    "context": "Вы впервые знакомитесь с коллегой по имени Sam.",
+                    "question": {"kind": "open", "prompt": "Поздоровайтесь и представьтесь двумя фразами.",
+                                 "reference": "Hello! My name is Alex."},
+                    "ready_for_practice": False,
                 })
+            if english or python_beginner or javascript:
+                material, prompt, reference = (
+                    ("## Первые фразы\n\n**Hello** значит «здравствуйте». Чтобы назвать имя, добавьте "
+                     "`My name is` и своё имя.\n\n### Разбор\n\n`Hello! My name is Anna.` Сначала Анна здоровается, "
+                     "потом представляется.\n\n### Главное\n\n`Hello` — приветствие, `My name is` — знакомство.",
+                     "Как представится человек по имени Lee?", "My name is Lee.")
+                    if english else
+                    ("## Как работает вывод\n\n`print` показывает значение на экране. Кавычки отмечают текст.\n\n"
+                     "### Разбор примера\n\n```python\nprint(\"Привет\")\n```\n\n"
+                     "Python выводит только слово **Привет**.\n\n| Запись | Роль |\n| --- | --- |\n"
+                     "| `print` | Показывает значение |\n| Кавычки | Обозначают текст |\n\n"
+                     "### Типичная ошибка\n\nБез кавычек имя будет прочитано как имя переменной.",
+                     "Что появится после print(\"Мир\")?", "Мир.")
+                    if python_beginner else
+                    ("## Что такое событие\n\nНажатие сообщает браузеру, что нужно вызвать связанную функцию. "
+                     "Она называется **обработчиком**. Когда пользователь нажимает кнопку, функция меняет надпись.",
+                     "Когда будет вызван обработчик нажатия?", "Когда пользователь нажмёт кнопку.")
+                )
+                return schema.model_validate({"theory": material, "ready_for_practice": True,
+                                              "question": {"kind": "open", "prompt": prompt, "reference": reference}})
             if context["этап"] == "practice":
                 return schema.model_validate(PRACTICE)
             if context["режим"] == "discovery":

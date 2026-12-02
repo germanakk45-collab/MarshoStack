@@ -25,7 +25,7 @@ TOPICS = [
     {"title": "Валидация данных", "summary": "Как проверить форму запроса.", "requires": [2]},
 ]
 GUIDED = {
-    "theory": "Клиент отправляет запрос. Сервер возвращает ответ: например, JSON со списком книг.",
+    "theory": "## Запрос и ответ\n\nКлиент отправляет запрос. Сервер возвращает ответ: например, JSON со списком книг.",
     "question": {"kind": "open", "prompt": "Кто формирует ответ со списком книг и почему?",
                  "reference": "Сервер формирует тело HTTP-ответа."},
     "ready_for_practice": True,
@@ -216,6 +216,110 @@ class AdaptiveLearning(unittest.TestCase):
         self.action("unknown")
         self.assertEqual(self.state["phase"], "plan")
 
+    def test_explicit_beginners_use_planning_without_a_diagnostic_card(self):
+        examples = (
+            "Хочу изучить Python с нуля. Я ничего не знаю о программировании",
+            "Хочу изучить английский язык с нуля",
+            "Хочу понять геометрию. Никогда не изучал эту тему",
+            "Хочу понять музыку. Я полный новичок",
+            "Python с нуля",
+            "Английский с нуля",
+            "Я новичок в Python",
+        )
+        for goal in examples:
+            with self.subTest(goal=goal):
+                self.tutor.results.append({"kind": "plan", "text": "Начнём с основ.", "topics": TOPICS})
+                self.start(goal)
+                self.action("next")
+                self.assertEqual(self.tutor.calls[-1][1], "BeginnerTurn")
+                self.assertIsNone(self.state["card"])
+                self.assertEqual(self.state["phase"], "plan")
+                self.assertEqual(self.state["topics"][1]["requires"], ["t1"])
+                with TestClient(create_app(self.db_path, self.tutor), base_url="http://localhost") as restarted:
+                    self.assertEqual(restarted.get(self.url).json()["topics"], self.state["topics"])
+
+    def test_beginner_in_clarification_switches_to_planning(self):
+        self.tutor.results.extend([
+            {"kind": "clarify", "text": "Что хотите уметь делать?"},
+            {"kind": "plan", "text": "Начнём с простых действий.", "topics": TOPICS},
+        ])
+        self.start("Хочу научиться программировать")
+        self.action("next")
+        self.action("clarify", answer="Начинаю с нуля. Хочу писать скрипты на Python.")
+        self.assertEqual([call[1] for call in self.tutor.calls], ["ProbeTurn", "BeginnerTurn"])
+        self.assertIsNone(self.state["card"])
+        self.assertEqual(self.state["phase"], "plan")
+
+    def test_beginner_statement_during_diagnosis_is_not_graded(self):
+        for incoming in ("answer", "ask"):
+            with self.subTest(incoming=incoming):
+                self.tutor.results.extend([
+                    OPEN_PROBE, {"kind": "plan", "text": "Начнём с основ.", "topics": TOPICS},
+                ])
+                self.start("Хочу научиться программировать")
+                self.action("next")
+                self.action(incoming, answer="Я абсолютный новичок.")
+                self.assertEqual(self.tutor.calls[-1][1], "BeginnerTurn")
+                self.assertEqual(self.state["phase"], "plan")
+                self.assertIsNone(self.state["card"])
+
+    def test_experience_keeps_diagnostics_without_retesting_known_prerequisites(self):
+        goal = "Я знаю HTML и CSS, хочу изучить JavaScript"
+        self.tutor.results.extend([
+            OPEN_PROBE | {"question": OPEN_PROBE["question"] | {
+                "prompt": "Как можно обработать нажатие кнопки на странице?"}},
+            {"kind": "plan", "text": "Перейдём к поведению страницы.", "topics": [
+                {"title": "События JavaScript", "summary": "Реакция на нажатие.", "requires": []}]},
+        ])
+        self.start(goal)
+        self.action("next")
+        self.assertEqual(self.state["phase"], "diagnosis")
+        self.assertEqual(self.tutor.calls[-1][2]["цель"], goal)
+        self.action("unknown")
+        self.assertEqual([topic["title"] for topic in self.state["topics"]], ["События JavaScript"])
+
+    def test_building_a_project_from_scratch_is_not_a_beginner_declaration(self):
+        for goal in ("Я знаю Python, хочу написать API с нуля", "Python не с нуля"):
+            with self.subTest(goal=goal):
+                self.tutor.results.append(OPEN_PROBE)
+                self.start(goal)
+                self.action("next")
+                self.assertEqual(self.state["phase"], "diagnosis")
+
+    def test_not_knowing_the_application_does_not_override_subject_experience(self):
+        self.tutor.results.append(OPEN_PROBE)
+        self.start("Я хорошо знаю Python, но ничего не знаю о ваших курсах. Хочу разобраться в asyncio.")
+        self.action("next")
+        self.assertEqual(self.state["phase"], "diagnosis")
+
+    def test_map_survives_theory_error_then_full_theory_precedes_check(self):
+        self.route(TOPICS[:1])
+        before = self.state
+        theory = "## Как устроен ответ\n\n" + ("Сервер формирует тело HTTP-ответа; клиент обрабатывает полученные данные. " * 25)
+        theory += "\n\n### Пример\n\n```json\n{\"books\": []}\n```\n\nСписок пуст, но ответ получен."
+        self.assertGreater(len(theory), 1400)
+        self.tutor.results.extend([
+            ProviderError("Временно нет доступа."), GUIDED | {"theory": theory}, CORRECT, PRACTICE,
+        ])
+        self.action("next", expect=503)
+        self.assertEqual(self.client.get(self.url).json(), before)
+        self.action("next")
+        self.assertIsNone(self.state["card"])
+        self.assertEqual(self.state["next_step"], "check")
+        self.assertEqual(self.state["transcript"][-1]["text"], theory.strip())
+        self.assertEqual(self.state["transcript"][-1]["title"], TOPICS[0]["title"])
+        self.assertNotIn(GUIDED["question"]["prompt"], str(self.state["transcript"]))
+        with TestClient(create_app(self.db_path, self.tutor), base_url="http://localhost") as restarted:
+            self.assertEqual(restarted.get(self.url).json(), self.state)
+        calls = len(self.tutor.calls)
+        self.action("next")
+        self.assertEqual(len(self.tutor.calls), calls)
+        self.assertEqual(self.state["card"]["prompt"], GUIDED["question"]["prompt"])
+        self.action("answer", answer="Сервер.")
+        self.action("next")
+        self.assertEqual(self.state["card"]["kind"], "practice")
+        self.assertIn("### Пример", str(self.tutor.calls[-1][2]))
+
     def test_check_then_independent_practice_controls_mastery(self):
         self.route()
         repair = GUIDED | {
@@ -225,7 +329,8 @@ class AdaptiveLearning(unittest.TestCase):
         self.tutor.results.extend([GUIDED, INCORRECT, repair, CORRECT, PRACTICE,
                                    UNCERTAIN, INCORRECT, CORRECT, PRACTICE_AGAIN, CORRECT])
         self.action("next")
-        self.assertEqual(self.state["card"]["theory"], GUIDED["theory"])
+        self.assertEqual(self.state["transcript"][-1]["text"], GUIDED["theory"])
+        self.action("next")
         self.action("answer", answer="Ответ формирует браузер.")
         self.assertEqual(self.state["topics"][0]["status"], "active")
         self.assertEqual(self.state["feedback"]["text"], INCORRECT["feedback"])
@@ -259,6 +364,7 @@ class AdaptiveLearning(unittest.TestCase):
         self.route(TOPICS[:1])
         self.tutor.results.extend([GUIDED | {"ready_for_practice": False}, CORRECT, CHOICE_CHECK, PRACTICE])
         self.action("next")
+        self.action("next")
         self.assertEqual(self.state["card"]["answer_kind"], "open")
         self.assertNotIn(GUIDED["question"]["reference"], str(self.state))
         self.action("answer", answer="Сервер.")
@@ -275,6 +381,7 @@ class AdaptiveLearning(unittest.TestCase):
     def test_practice_context_is_preserved_in_grading_and_review(self):
         self.route(TOPICS[:1])
         self.tutor.results.extend([GUIDED, CORRECT, PRACTICE, CORRECT, CORRECT])
+        self.action("next")
         self.action("next")
         self.action("answer", answer="Сервер.")
         self.action("next")

@@ -7,7 +7,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from main import create_app
-from schemas import Assessment, ChatReply, Hint, LessonDraft, ProbeTurn
+from schemas import Assessment, ChatReply, GuidedLessonDraft, Hint, LessonDraft, ProbeTurn
 from services.llm import ProviderError
 
 
@@ -35,7 +35,7 @@ class FixtureModel:
                 "topics": [{"title": "Базовый случай", "summary": "Условие остановки.", "requires": []},
                            {"title": "Рекурсивный шаг", "summary": "Уменьшение задачи.", "requires": [1]}],
             })
-        if schema is LessonDraft:
+        if schema in {LessonDraft, GuidedLessonDraft}:
             if context["режим"] == "discovery":
                 return LessonDraft.model_validate({
                     "context": "У нас есть счётчик, который уменьшается.",
@@ -43,8 +43,8 @@ class FixtureModel:
                                  "reference": "При достижении нуля"},
                     "theory": "В похожем примере проверим границу диапазона.", "ready_for_practice": True,
                 })
-            return LessonDraft.model_validate({
-                "theory": "### Идея\n\n```python\nreturn 1\n```",
+            return schema.model_validate({
+                "theory": "### Идея\n\nБазовый случай возвращает значение без нового вызова.\n\n```python\nreturn 1\n```",
                 "question": {"kind": "choice", "prompt": "Что верно?", "options": ["Один", "Два", "Три"],
                              "reference": "Проверим на простом примере."},
                 "ready_for_practice": True,
@@ -123,7 +123,8 @@ class WorkspaceTests(unittest.TestCase):
             self.act("answer", option_id=correct, answer="Не подменять подтверждённый выбор")
         self.assertEqual(sum(m.get("text") == "Один" for m in self.chat["transcript"]), 2)
         self.act("set_mode", mode="guided")
-        self.assertIn("```python", self.chat["card"]["theory"])
+        self.assertIn("```python", self.chat["transcript"][-1]["text"])
+        self.act("next")
         self.act("set_mode", mode="discovery")
         self.assertEqual(self.chat["card"]["answer_kind"], "open")
         card = self.chat["card"]

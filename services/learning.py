@@ -62,7 +62,8 @@ def public_lesson(lesson: Lesson) -> dict:
         "goal": s["goal"], "title": s.get("title", s["goal"]), "source": s["source"],
         "phase": s["phase"], "mode": s["mode"], "transcript": transcript.history(s),
         "adaptive": s.get("engine_version") == 2,
-        "next_step": current.get("learning", {}).get("stage") if current else None,
+        "next_step": ("check" if s.get("pending_check") else "practice"
+                      if current and current.get("learning", {}).get("stage") == "practice" else None),
         "assessment": s["assessment"], "diagnostic_step": len(s["observations"]) + 1,
         "current": s["current"], "card": visible_card(s["card"]), "feedback": s["feedback"],
         "battle": s.get("battle"),
@@ -237,14 +238,25 @@ class Learning:
             s["phase"] = "clarify"
             s["pending_clarification"] = result.text
 
+    async def accept_beginner_declaration(self, s: dict, answer: str) -> bool:
+        if s.get("engine_version") != 2 or s["phase"] != "diagnosis" or not adaptive.explicit_beginner(answer):
+            return False
+        s["clarifications"].append({"вопрос": "Уровень в целевой дисциплине", "ответ": answer})
+        await self.probe_turn(s)
+        return True
+
     async def exercise(self, s: dict, topic: dict, practice: bool = False) -> dict:
         if s.get("engine_version") == 2 and not practice:
             learning = topic.setdefault("learning", {"stage": "check", "material": [], "attempts": []})
             stage = learning["stage"]
             draft = await adaptive.lesson(self.tutor, s, topic, stage=stage, mode=s["mode"])
+            full_lesson = stage == "check" and s["mode"] == "guided" and not learning.get("guided_theory")
+            if full_lesson:
+                learning["guided_theory"] = draft.theory
             return new_card(adaptive.question(draft.question), "practice" if stage == "practice" else "study",
                             topic_id=topic["id"], mode="discovery" if stage == "practice" else s["mode"],
-                            theory=draft.theory, context=draft.context,
+                            theory=None if full_lesson else draft.theory, context=draft.context,
+                            full_lesson=draft.theory if full_lesson else None,
                             main_practice=stage == "practice", ready_for_practice=draft.ready_for_practice)
         background = None
         if s["source"] == "demo":
@@ -315,7 +327,16 @@ class Learning:
             topic = find_topic(s, s["current"])
             if any(not find_topic(s, prerequisite)["material"] for prerequisite in topic["requires"]):
                 raise LearningError("Сначала освойте предпосылки темы.")
-            s["card"] = await self.exercise(s, topic)
+            pending_check = s.pop("pending_check", None)
+            if pending_check and s["mode"] == "guided":
+                s["card"] = pending_check
+            else:
+                card = await self.exercise(s, topic)
+                if theory := card.pop("full_lesson", None):
+                    s["pending_check"] = card
+                    s["_theory"] = {"text": theory, "title": topic["title"]}
+                else:
+                    s["card"] = card
             s["phase"] = "learning"
             s["feedback"] = None
         elif a.kind == "practice":
@@ -360,6 +381,8 @@ class Learning:
     async def ask(self, s: dict, a: Action) -> None:
         if not a.answer:
             raise LearningError("Напишите вопрос для наставника.")
+        if await self.accept_beginner_declaration(s, a.answer):
+            return
         card = s.get("review_card") or s["card"]
         if s["source"] == "demo":
             if card and card["kind"] == "study" and card.get("mode") == "guided":
@@ -421,6 +444,9 @@ class Learning:
     async def answer(self, s: dict, a: Action) -> None:
         card = self.target(s, a)
         unsure = a.kind == "unknown"
+        if not unsure and card["kind"] == "diagnostic" and card["question"]["kind"] == "open":
+            if await self.accept_beginner_declaration(s, a.answer):
+                return
         if unsure:
             grade, text = Assessment(outcome="uncertain", feedback="Ответ пока не известен."), "Не знаю"
         else:
@@ -507,7 +533,7 @@ class Learning:
                 s["feedback"] = None
                 return
             s["feedback"] = {"tone": "neutral", "title": "Разберём этот шаг",
-                             "text": card["question"]["reference"] if practice else card["theory"]}
+                             "text": card["theory"] or card["question"]["reference"]}
             s["card"] = None
             return
 
@@ -518,7 +544,8 @@ class Learning:
             if practice and (card.get("coached") or card["hints"]):
                 s["feedback"]["title"] = "Теперь самостоятельно"
             elif practice:
-                topic["material"] = {"theory": "\n\n".join(learning["material"]), "question": card["question"],
+                material = ([learning["guided_theory"]] if learning.get("guided_theory") else []) + learning["material"]
+                topic["material"] = {"theory": "\n\n".join(material), "question": card["question"],
                                      "context": card.get("context")}
                 self.advance_topic(s, topic)
             elif card["ready_for_practice"]:

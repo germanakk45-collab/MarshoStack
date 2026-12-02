@@ -102,15 +102,24 @@ async function run() {
 
     await page.goto(root.href, {waitUntil: "networkidle0"});
     await visible("#welcome");
-    const goalA = "Хочу изучать программирование";
+    const goalA = "Хочу изучить Python с нуля. Я ничего не знаю о программировании";
     await send(goalA);
-    await contains("#transcript", "Какую задачу вы хотите решать");
+    await contains(".plan-block", "Первый вывод в Python");
+    await contains(".lesson-turn", "Как работает вывод");
     await done();
     assert.equal(await page.$("#active-card"), null);
-    await send("Хочу автоматизировать файлы.");
-    await contains("#active-card", "все файлы .txt");
+    assert.ok(await page.$$eval("#transcript button", nodes =>
+      nodes.some(node => node.textContent === "Исследовать самостоятельно")));
+    assert.equal(await page.$eval(".lesson-turn tbody tr:nth-child(2) td:nth-child(2)", node => node.textContent),
+      "Обозначают текст");
+    assert.equal(await page.$eval(".lesson-turn pre code", node => node.textContent), 'print("Привет")');
+    await openPanel("map", "SkillMap");
+    await contains("#panel-body", "Опирается на: Первый вывод в Python");
+    await closePanel();
+    await click("#transcript button", "Проверить понимание");
+    await contains("#active-card", 'print("Мир")');
     await done();
-    assert.doesNotMatch(await text("#active-card"), /из 2/);
+    assert.doesNotMatch(await text("#transcript"), /Диагностика/);
 
     await newChat();
     const goalB = "Я знаю Python, функции и классы. Хочу изучить FastAPI";
@@ -120,9 +129,10 @@ async function run() {
     const fastApiId = await id();
     await send("Браузер отправляет HTTP-запрос на адрес приложения.");
     await contains(".plan-block", "Маршруты FastAPI");
+    await contains(".lesson-turn", "JSON со списком книг");
     await done();
-    await click("#transcript button", "С объяснениями");
-    await contains("#active-card .card-theory", "JSON со списком книг");
+    await click("#transcript button", "Проверить понимание");
+    await visible("#active-card");
     await done();
     await send("Сервер формирует ответ с данными.");
     await contains("#transcript", "Подход применён верно");
@@ -191,22 +201,42 @@ async function run() {
     await closePanel();
 
     await newChat();
-    const goalC = "Хочу изучить английский язык. Мой уровень A2";
+    const goalC = "Хочу изучить английский язык с нуля";
     await send(goalC);
-    await contains("#transcript", "на уровне A2");
-    await contains("#active-card", "usually get to work");
+    await contains(".plan-block", "Приветствие и имя");
+    await contains(".lesson-turn", "Hello! My name is Anna.");
     await done();
-    const draft = "I usually get to work by bus.";
+    assert.equal(await page.$("#active-card"), null);
+    assert.doesNotMatch(await text("#transcript"), /Диагностика/);
+    await click("#transcript button", "Проверить понимание");
+    await contains("#active-card", "по имени Lee");
+    await done();
+    const draft = "My name is Lee.";
     await send(draft);
     await contains("#notice[role=alert]", "Тестовая ошибка провайдера");
     await done();
     assert.equal(await page.$eval("#message", input => input.value), draft);
     assert.equal((await text("#transcript")).includes(draft), false);
     await page.keyboard.press("Enter");
-    await contains(".plan-block", "Повседневные поездки");
+    await contains("#transcript", "Подход применён верно");
     await done();
-    await click("#transcript button", "С объяснениями");
-    await contains("#active-card .card-theory", "I usually walk to the station");
+    await click("#transcript button", "Открыть практику");
+    await contains("#active-card", "Поздоровайтесь и представьтесь");
+    await done();
+    await send("Hello! My name is Max.");
+    await done();
+    await openPanel("map", "SkillMap");
+    assert.deepEqual(await states(), ["Освоено", "В процессе"]);
+    await closePanel();
+
+    await newChat();
+    await send("Я знаю HTML и CSS, хочу изучить JavaScript");
+    await contains("#active-card", "нажатии на кнопку");
+    await done();
+    await send("Сработает обработчик события.");
+    await contains(".plan-block", "События JavaScript");
+    await contains(".lesson-turn", "Что такое событие");
+    assert.doesNotMatch(await text(".plan-block"), /Основы HTML|Основы CSS/);
     await done();
     await page.click("#settings");
     await contains("#panel[open] #panel-title", "Настройки");

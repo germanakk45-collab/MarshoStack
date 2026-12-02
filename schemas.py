@@ -1,10 +1,12 @@
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, field_validator, model_validator
 
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1400)]
+TheoryText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=18000)]
 AnswerText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1400)]
 Mode = Literal["guided", "discovery"]
 Source = Literal["demo", "live"]
@@ -134,6 +136,28 @@ class LessonDraft(StrictModel):
     ready_for_practice: StrictBool
 
 
+class GuidedLessonDraft(LessonDraft):
+    theory: TheoryText = Field(description="Complete Markdown lesson with titled sections and explanatory content.")
+
+    @field_validator("theory")
+    @classmethod
+    def uses_markdown_sections(cls, value: str) -> str:
+        fence = None
+        has_heading = False
+        for line in value.splitlines():
+            if fence:
+                if re.fullmatch(rf"\s*{fence[0]}{{{len(fence)},}}\s*", line):
+                    fence = None
+                continue
+            if opening := re.match(r"\s*(`{3,}|~{3,})", line):
+                fence = opening[1]
+            elif re.match(r"\s*#{1,6}[ \t]+\S", line):
+                has_heading = True
+            elif has_heading and re.search(r"\w", line):
+                return value
+        raise ValueError("A full lesson needs a Markdown heading followed by explanatory content outside code")
+
+
 class TopicPlan(StrictModel):
     title: Short
     summary: Short
@@ -161,6 +185,7 @@ class Plan(StrictModel):
 class ProbeTurn(StrictModel):
     kind: Literal["clarify", "probe", "plan"]
     text: Text
+    level: Literal["beginner", "experienced", "unknown"] | None = None
     question: QuestionDraft | None = None
     topics: list[TopicPlan] | None = Field(default=None, min_length=1, max_length=8)
 
@@ -173,6 +198,11 @@ class ProbeTurn(StrictModel):
         if self.topics is not None:
             Plan(assessment="Диагностика", topics=self.topics)
         return self
+
+
+class BeginnerTurn(ProbeTurn):
+    kind: Literal["clarify", "plan"]
+    question: None = None
 
 
 class RouteDraft(StrictModel):

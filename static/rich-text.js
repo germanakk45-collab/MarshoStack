@@ -60,19 +60,52 @@ function codeBlock(lines, language) {
   return wrapper;
 }
 
+function tableCells(line = "") {
+  const text = line.trim();
+  if (!/(?<!\\)\|/.test(text)) return null;
+  return text.replace(/^\||(?<!\\)\|$/g, "").split(/(?<!\\)\|/)
+    .map(cell => cell.trim().replace(/\\\|/g, "|"));
+}
+
+function tableBlock(headings, rows) {
+  const table = element("table");
+  const head = table.createTHead().insertRow();
+  for (const value of headings) {
+    const th = element("th");
+    th.scope = "col";
+    inline(th, value);
+    head.append(th);
+  }
+  const body = table.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) inline(row.insertCell(), value);
+  }
+  const wrapper = element("div", "table-frame");
+  wrapper.append(table);
+  return wrapper;
+}
+
 export function rich(text, className = "") {
   const out = element("div", `rich ${className}`.trim());
   const lines = String(text).replace(/\r\n?/g, "\n").split("\n");
   const fence = /^\s*(```+|~~~+)\s*([\w+#.-]*)\s*$/;
   const heading = /^\s*(#{1,6})\s+(.+)$/;
   const listItem = /^\s*([-*+]|\d+[.)])\s+(.+)$/;
-  const startsBlock = line => fence.test(line) || heading.test(line) || listItem.test(line);
+  const tableHead = i => {
+    const labels = tableCells(lines[i]);
+    const divider = tableCells(lines[i + 1]);
+    return labels && divider?.length === labels.length && divider.every(cell => /^:?-{3,}:?$/.test(cell)) ?
+      labels : null;
+  };
+  const startsBlock = i => fence.test(lines[i]) || heading.test(lines[i]) || listItem.test(lines[i]) || tableHead(i);
   for (let i = 0; i < lines.length;) {
     const line = lines[i++];
     if (!line.trim()) continue;
     const block = line.match(fence);
     const title = line.match(heading);
     const bullet = line.match(listItem);
+    const columns = !block && !title && !bullet && tableHead(i - 1);
     if (block) {
       const code = [];
       const closing = new RegExp(`^\\s*${block[1][0]}{${block[1].length},}\\s*$`);
@@ -83,6 +116,11 @@ export function rich(text, className = "") {
       const node = element(title[1].length <= 2 ? "h3" : "h4", "heading-6");
       inline(node, title[2]);
       out.append(node);
+    } else if (columns) {
+      const rows = [];
+      i++; // Markdown divider.
+      for (let cells; (cells = tableCells(lines[i]))?.length === columns.length; i++) rows.push(cells);
+      out.append(tableBlock(columns, rows));
     } else if (bullet) {
       const ordered = /^\d/.test(bullet[1]);
       const list = element(ordered ? "ol" : "ul");
@@ -98,7 +136,7 @@ export function rich(text, className = "") {
       out.append(list);
     } else {
       const body = [line];
-      while (i < lines.length && lines[i].trim() && !startsBlock(lines[i])) body.push(lines[i++]);
+      while (i < lines.length && lines[i].trim() && !startsBlock(i)) body.push(lines[i++]);
       const p = element("p");
       body.forEach((value, index) => {
         if (index) p.append(element("br"));

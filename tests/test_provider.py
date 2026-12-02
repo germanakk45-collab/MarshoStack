@@ -91,6 +91,18 @@ class ProviderContract(unittest.IsolatedAsyncioTestCase):
                 "ready_for_practice": "true",
             })
 
+    def test_guided_lesson_rejects_an_unstructured_fragment(self):
+        lesson = {"question": {"kind": "open", "prompt": "Зачем?", "reference": "Оцени рассуждение."},
+                  "ready_for_practice": True}
+        for fragment in ("Посмотрим на примере.", "## Теория\n\n### Пример",
+                         "```python\n# comment\nprint(1)\n```"):
+            with self.subTest(fragment=fragment), self.assertRaises(ValidationError):
+                schemas.GuidedLessonDraft.model_validate(lesson | {"theory": fragment})
+        parsed = schemas.GuidedLessonDraft.model_validate(
+            lesson | {"theory": "## Как это работает\n\nРазбор начинается с наблюдения."},
+        )
+        self.assertIn("Разбор", parsed.theory)
+
     def test_adaptive_question_shape(self):
         self.assertTrue(hasattr(schemas, "QuestionDraft"), "Adaptive question output schema is missing")
         parse = schemas.QuestionDraft.model_validate

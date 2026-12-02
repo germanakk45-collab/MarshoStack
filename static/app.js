@@ -254,7 +254,9 @@ async function start(source, goal, mode = startMode) {
 async function act(kind, extra = {}, {consume = false, focus = true, closePanel = false} = {}) {
   if (!chat || pending || chat.busy) return false;
   const id = chat.id;
+  const previousPhase = chat.phase;
   const sentText = input.value;
+  let startGuided = false;
   notice();
   pendingState(true);
   try {
@@ -264,10 +266,12 @@ async function act(kind, extra = {}, {consume = false, focus = true, closePanel 
     if (consume && input.value === sentText) input.value = "";
     if (kind !== "ask") ask = false;
     if (closePanel && panel.open) panel.close();
-    renderWorkspace();
+    const newTheory = chat.transcript.at(-1)?.channel === "lesson";
+    renderWorkspace({scroll: !newTheory});
+    if (newTheory) $("transcript").querySelector(".lesson-turn:last-of-type")?.scrollIntoView({block: "start"});
+    startGuided = chat.adaptive && previousPhase !== "plan" && chat.phase === "plan" && chat.mode === "guided";
     announce(chat.transcript.at(-1)?.kind === "card" ? "Новое задание в чате." : "Диалог обновлён.");
     if (focus && !panel.open) focusComposer();
-    return true;
   } catch (error) {
     if (error.statusCode === 409) {
       try {
@@ -282,6 +286,8 @@ async function act(kind, extra = {}, {consume = false, focus = true, closePanel 
   } finally {
     pendingState(false);
   }
+  if (startGuided) await act("next", {}, {focus: false});
+  return true;
 }
 
 function renderCommands() {
@@ -403,7 +409,7 @@ function openUtility(name) {
   const mastered = chat.topics.filter(topic => topic.status === "mastered");
   if (name === "map") {
     const content = el("div", "utility-stack");
-    if (!chat.topics.length) content.append(muted("Маршрут появится после диагностики."));
+    if (!chat.topics.length) content.append(muted("Маршрут появится, когда станут понятны цель и исходный уровень."));
     for (const [i, topic] of chat.topics.entries()) {
       const section = el("section", "topic-box");
       const header = el("div", "topic-header");

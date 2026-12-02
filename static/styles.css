@@ -243,6 +243,10 @@ code, kbd { font-family: ui-monospace, Consolas, monospace; }
 .rich ol, .rich ul { margin-block-end: 0; padding-inline-start: 24px; }
 .rich li + li { margin-top: 4px; }
 .rich :not(pre) > code { border-radius: 4px; padding: 2px 4px; background: var(--raised); }
+.table-frame { overflow-x: auto; max-width: 100%; }
+.rich table { border-collapse: collapse; }
+.rich th, .rich td { border: 1px solid var(--border); padding: 4px 8px; text-align: start; }
+.rich th { background: var(--raised); }
 .code-frame {
   overflow: hidden;
   max-width: 100%;

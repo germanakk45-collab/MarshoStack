@@ -90,7 +90,8 @@ def record(s: dict, before: dict, action: Action) -> None:
         post(log, text, "learner")
     elif kind == "ask":
         post(log, action.answer, "learner")
-        post(log, s.pop("_reply"))
+        if reply := s.pop("_reply", None):
+            post(log, reply)
     elif kind == "clarify":
         post(log, action.answer, "learner")
     if probe_text := s.pop("_probe_text", None):
@@ -111,6 +112,8 @@ def record(s: dict, before: dict, action: Action) -> None:
             feedback_entry(log, s[key])
     if s["phase"] == "plan" and before["phase"] != "plan":
         plan_entry(log, s)
+    if theory := s.pop("_theory", None):
+        post(log, theory["text"], title=theory["title"], channel="lesson")
     if s["phase"] == "complete" and before["phase"] != "complete":
         post(log, "Вы прошли все темы маршрута. Закрепите материал на практике или сохраните конспект.",
              title="Маршрут пройден")

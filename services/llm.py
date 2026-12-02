@@ -10,7 +10,7 @@ import httpx
 from dotenv import load_dotenv
 from pydantic import BaseModel, ValidationError
 
-from schemas import ProviderSettings
+from schemas import GuidedLessonDraft, ProviderSettings
 ROOT = Path(__file__).resolve().parents[1]
 T = TypeVar("T", bound=BaseModel)
 log = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ class Tutor:
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ],
             "temperature": 0.25,
-            "max_tokens": 4096,
+            "max_tokens": 12000 if schema is GuidedLessonDraft else 4096,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {"name": schema.__name__, "schema": expected},

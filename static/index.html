@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="description" content="Персональный учебный маршрут, практика и обратная связь в одном чате.">
+  <title>MarshoStack · Карта знаний</title>
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/workspace.css">
+  <link rel="stylesheet" href="/static/map.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">Перейти к чату</a>
+  <div class="shell">
+    <aside id="sidebar" class="sidebar" aria-label="Учебные чаты">
+      <div class="brand">
+        <img src="/static/mark.svg" width="32" height="32" alt="">
+        <div><strong>MarshoStack</strong><span>Учебная студия</span></div>
+        <button id="close-sidebar" class="icon-btn mobile-only" type="button" aria-label="Закрыть список чатов" data-icon="close"></button>
+      </div>
+      <div class="sidebar-tools">
+        <button id="new-chat" class="sidebar-button new-chat" type="button"><span data-icon="compose"></span>Новая цель</button>
+        <button id="search-chats" class="sidebar-button" type="button"><span data-icon="search"></span>Мои маршруты</button>
+      </div>
+      <nav class="library-tools" aria-label="Учебные материалы">
+        <h2 class="nav-caption">Библиотека</h2>
+        <button id="quick-map" class="sidebar-button" type="button"><span data-icon="map"></span>SkillMap</button>
+        <button id="quick-notes" class="sidebar-button" type="button"><span data-icon="notes"></span>My Notebook</button>
+        <details id="course-tools" hidden>
+          <summary class="sidebar-button">Инструменты курса</summary>
+          <button data-tool="review" class="sidebar-button" type="button">Повторение</button>
+          <button data-tool="battle" class="sidebar-button" type="button">Knowledge Battle</button>
+          <button data-tool="export" class="sidebar-button" type="button">Экспорт Markdown</button>
+        </details>
+      </nav>
+      <section class="history-section" aria-labelledby="history-heading">
+        <h2 id="history-heading" class="caption-4">Содержание курса</h2>
+        <nav id="history" class="history" aria-label="Темы курса"></nav>
+      </section>
+      <div class="sidebar-bottom">
+        <button id="settings" class="sidebar-button" type="button"><span data-icon="settings"></span>Настройки</button>
+        <div class="about caption-5"><a href="/static/freedom.html">О платформе MarshoStack ↗</a><a href="/notice" target="_blank" rel="noopener">На основе LearnHarness</a></div>
+      </div>
+    </aside>
+    <button id="sidebar-shade" class="sidebar-shade" type="button" aria-label="Закрыть список чатов" hidden></button>
+    <main id="workspace" class="workspace" tabindex="-1">
+      <header class="topbar">
+        <button id="open-sidebar" class="icon-btn mobile-only" type="button" aria-controls="sidebar" aria-expanded="false" aria-label="Открыть список чатов" data-icon="sidebar"></button>
+        <div class="chat-heading">
+          <div class="caption-4 top-kicker" id="stage-label">Учебная студия</div>
+          <div id="chat-title" class="title-3">Новый чат</div>
+        </div>
+        <button id="open-map" class="quiet map-button" type="button" hidden><span data-icon="map"></span>Вернуться к карте</button>
+      </header>
+      <div class="studio" id="studio" data-view="empty">
+        <section class="welcome measure" id="welcome" aria-labelledby="welcome-title">
+          <div class="welcome-copy">
+            <p class="studio-signature" lang="en">Learning workspace</p>
+            <h1 id="welcome-title" class="heading-4" tabindex="-1">Чему ты хочешь <span>научиться?</span></h1>
+            <p>Опишите, что хотите уметь и с чем уже знакомы. Отсюда начнётся ваш учебный маршрут.</p>
+          </div>
+          <figure class="welcome-plate"><img src="/static/art/freedom-portal.webp" alt="" width="360" height="360"><figcaption>MarshoStack <span lang="en">Freedom of Learning</span></figcaption></figure>
+        </section>
+        <section id="knowledge-map" aria-label="Карта знаний" hidden></section>
+        <div class="scroller" id="scroller" tabindex="0" role="region" aria-label="Переписка">
+          <div id="transcript" class="transcript measure"></div>
+        </div>
+        <footer class="dock measure">
+          <div id="notice" class="notice body-6" hidden></div>
+          <div id="announcement" class="sr-only" role="status"></div>
+          <form id="composer" class="composer">
+            <div class="input-header"><span id="input-label">Учебная цель</span><span class="mode-badge" id="input-mode"></span></div>
+            <label for="message" class="sr-only">Сообщение в учебный чат</label>
+            <textarea id="message" rows="1" placeholder="Например, разобраться в рекурсии" aria-controls="command-list" aria-autocomplete="list" aria-describedby="composer-help"></textarea>
+            <div class="composer-tools">
+              <button id="slash" class="icon-btn slash-btn" type="button" aria-label="Команды чата" aria-expanded="false" aria-controls="command-list">/</button>
+              <button id="ask-toggle" class="quiet ask-toggle" type="button" aria-pressed="false" hidden>Спросить наставника</button>
+              <span id="composer-help" class="caption-5 composer-help"></span>
+              <button id="send" class="send" type="submit" aria-label="Отправить" data-icon="up" disabled></button>
+            </div>
+            <div id="command-popup" class="command-popup" hidden>
+              <div class="command-heading caption-4">Команды чата <kbd>Esc</kbd></div>
+              <div id="command-list" role="listbox" aria-label="Команды чата"></div>
+            </div>
+          </form>
+          <div id="quick-start" class="quick-start">
+            <div class="templates" aria-label="Шаблоны целей">
+              <button type="button" data-template="Хочу научиться программировать на Python">Python</button>
+              <button type="button" data-template="Хочу изучать английский для общения">English</button>
+              <button type="button" data-template="Хочу изучать испанский для общения">Español</button>
+            </div>
+            <button id="demo" class="quiet" type="button"><span data-icon="flask"></span>Офлайн пример: дроби</button>
+            <button id="connect" class="quiet" type="button" hidden><span data-icon="settings"></span>Подключить модель</button>
+          </div>
+          <div id="context-line" class="context-line caption-5"></div>
+        </footer>
+        <section class="session-guide measure" aria-label="Как устроена учебная сессия">
+          <div><span>01 / Точка старта</span><p>Цель и знакомые навыки</p></div>
+          <div><span>02 / SkillMap</span><p>Темы и связи между ними</p></div>
+          <div><span>03 / Практика</span><p>Самостоятельное решение</p></div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="panel" class="panel" aria-labelledby="panel-title">
+    <header class="panel-header">
+      <div><p class="panel-kicker">MarshoStack / Студия</p><h2 id="panel-title" class="heading-6" tabindex="-1"></h2></div>
+      <form method="dialog"><button class="icon-btn" type="submit" aria-label="Закрыть" data-icon="close"></button></form>
+    </header>
+    <div id="panel-body" class="panel-body"></div>
+  </dialog>
+</body>
+</html>
